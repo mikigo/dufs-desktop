@@ -1,0 +1,526 @@
+//! Background worker.
+//!
+//! The UI thread never touches the network. It sends `Cmd`s and drains `Ev`s
+//! once per frame.
+//!
+//! Shape: one dedicated OS thread owns the command loop and calls
+//! `block_on` for each command. Transfers are `spawn`ed onto the shared tokio
+//! runtime with a semaphore, so a big upload queue cannot block listing a
+//! directory. Blocking `recv` never runs on a tokio worker thread, which is
+//! what keeps the runtime healthy.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crossbeam_channel::{Receiver, Sender};
+use tokio::sync::Semaphore;
+
+use crate::api::{ApiError, Client, Credentials, Listing, Progress};
+use crate::config::ServerConfig;
+use crate::remote_path::RemotePath;
+
+/// Request id, used to drop responses superseded by a newer navigation.
+pub type ReqId = u64;
+pub type TransferId = u64;
+
+#[derive(Debug)]
+pub enum Cmd {
+    Connect {
+        server: usize,
+        config: ServerConfig,
+        credentials: Option<Credentials>,
+    },
+    Disconnect {
+        server: usize,
+    },
+    List {
+        server: usize,
+        req: ReqId,
+        path: RemotePath,
+    },
+    /// Listing used only to populate a folder-tree node.
+    TreeList {
+        server: usize,
+        path: RemotePath,
+    },
+    Search {
+        server: usize,
+        req: ReqId,
+        path: RemotePath,
+        query: String,
+    },
+    MkCol {
+        server: usize,
+        path: RemotePath,
+    },
+    Delete {
+        server: usize,
+        paths: Vec<RemotePath>,
+    },
+    Move {
+        server: usize,
+        from: RemotePath,
+        to: RemotePath,
+    },
+    Copy {
+        server: usize,
+        from: RemotePath,
+        to: RemotePath,
+    },
+    Upload {
+        server: usize,
+        id: TransferId,
+        local: PathBuf,
+        remote: RemotePath,
+        /// When false, a target that already exists is reported back instead
+        /// of overwritten (dufs's PUT replaces silently).
+        overwrite: bool,
+    },
+    Download {
+        server: usize,
+        id: TransferId,
+        remote: RemotePath,
+        target: PathBuf,
+        is_dir: bool,
+    },
+    Cancel {
+        id: TransferId,
+    },
+    Shutdown,
+}
+
+#[derive(Debug)]
+pub enum Ev {
+    Connected {
+        server: usize,
+        result: Result<ConnectedInfo, ApiError>,
+    },
+    Listed {
+        server: usize,
+        req: ReqId,
+        result: Result<DirResult, ApiError>,
+    },
+    /// A listing fetched purely to fill in one tree node. Separate from
+    /// `Listed` so a tree expansion can never be mistaken for a table result.
+    TreeLoaded {
+        server: usize,
+        result: Result<DirResult, ApiError>,
+    },
+    Searched {
+        server: usize,
+        req: ReqId,
+        result: Result<(RemotePath, Listing), ApiError>,
+    },
+    Mutated {
+        server: usize,
+        /// Directories whose cached listing is now stale.
+        parents: Vec<RemotePath>,
+        result: Result<(), ApiError>,
+    },
+    TransferProgress {
+        server: usize,
+        id: TransferId,
+        done: u64,
+        total: Option<u64>,
+    },
+    TransferDone {
+        server: usize,
+        id: TransferId,
+        result: Result<(), ApiError>,
+    },
+    /// An upload target already exists and the user has not confirmed
+    /// overwriting it. The UI shows a prompt and re-sends with `overwrite`.
+    UploadConflict {
+        server: usize,
+        id: TransferId,
+        local: PathBuf,
+        remote: RemotePath,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct ConnectedInfo {
+    pub user: Option<String>,
+    pub allow_upload: bool,
+    pub allow_delete: bool,
+    pub allow_search: bool,
+    pub allow_archive: bool,
+    /// True when the server requires authentication (dufs's `auth` field),
+    /// whether or not it was satisfied. Shown in the settings dialog so a
+    /// silently anonymous connection is visible.
+    pub auth_required: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct DirResult {
+    pub path: RemotePath,
+    pub listing: Listing,
+}
+
+/// Handle the UI keeps. Dropping it stops the worker.
+pub struct Worker {
+    tx: Sender<Cmd>,
+    rx: Receiver<Ev>,
+    _runtime: tokio::runtime::Runtime,
+    _thread: std::thread::JoinHandle<()>,
+}
+
+impl Worker {
+    pub fn spawn() -> Self {
+        let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded::<Cmd>();
+        let (ev_tx, ev_rx) = crossbeam_channel::unbounded::<Ev>();
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("dufs-io")
+            .build()
+            .expect("tokio runtime");
+
+        let rt = runtime.handle().clone();
+        let clients: ClientMap = Arc::default();
+        let transfers = Arc::new(Semaphore::new(3));
+        let cancels: Arc<Mutex<HashMap<TransferId, Arc<AtomicBool>>>> = Arc::default();
+
+        let thread = std::thread::Builder::new()
+            .name("dufs-dispatch".into())
+            .spawn(move || {
+                dispatch_loop(rt, cmd_rx, ev_tx, clients, transfers, cancels)
+            })
+            .expect("dispatch thread");
+
+        Self {
+            tx: cmd_tx,
+            rx: ev_rx,
+            _runtime: runtime,
+            _thread: thread,
+        }
+    }
+
+    pub fn send(&self, cmd: Cmd) {
+        // A closed channel means the dispatcher died; the UI keeps running
+        // and reports failures through the normal error path.
+        let _ = self.tx.send(cmd);
+    }
+
+    /// Non-blocking drain of everything produced since the last frame.
+    pub fn drain(&self) -> Vec<Ev> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+}
+
+type ClientMap = Arc<Mutex<HashMap<usize, Arc<Client>>>>;
+type CancelMap = Arc<Mutex<HashMap<TransferId, Arc<AtomicBool>>>>;
+
+fn dispatch_loop(
+    rt: tokio::runtime::Handle,
+    cmd_rx: Receiver<Cmd>,
+    ev_tx: Sender<Ev>,
+    clients: ClientMap,
+    transfers: Arc<Semaphore>,
+    cancels: CancelMap,
+) {
+    // Blocking receive on a plain thread: tokio workers stay free.
+    while let Ok(cmd) = cmd_rx.recv() {
+        let ev_tx = ev_tx.clone();
+        let clients = clients.clone();
+        let cancels = cancels.clone();
+        let transfers = transfers.clone();
+        match cmd {
+            Cmd::Shutdown => return,
+            Cmd::Upload {
+                server,
+                id,
+                local,
+                remote,
+                overwrite,
+            } => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                cancels.lock().unwrap().insert(id, cancel.clone());
+                rt.spawn(async move {
+                    // dufs overwrites an existing file on PUT without a word,
+                    // so check first unless the caller already confirmed.
+                    if !overwrite
+                        && let Some(client) = get_client(&clients, server)
+                        && matches!(client.exists(&remote, false).await, Ok(true))
+                    {
+                        cancels.lock().unwrap().remove(&id);
+                        let _ = ev_tx.send(Ev::UploadConflict {
+                            server,
+                            id,
+                            local,
+                            remote,
+                        });
+                        return;
+                    }
+                    run_transfer(
+                        clients,
+                        transfers,
+                        server,
+                        id,
+                        ev_tx,
+                        cancel,
+                        cancels,
+                        |client, progress| async move {
+                            client.upload(&local, &remote, Some(progress)).await
+                        },
+                    )
+                    .await;
+                });
+            }
+            Cmd::Download {
+                server,
+                id,
+                remote,
+                target,
+                is_dir,
+            } => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                cancels.lock().unwrap().insert(id, cancel.clone());
+                rt.spawn(async move {
+                    run_transfer(
+                        clients,
+                        transfers,
+                        server,
+                        id,
+                        ev_tx,
+                        cancel,
+                        cancels,
+                        |client, progress| async move {
+                            if is_dir {
+                                client.download_dir_zip(&remote, &target, Some(progress)).await
+                            } else {
+                                client.download(&remote, &target, Some(progress)).await
+                            }
+                        },
+                    )
+                    .await;
+                });
+            }
+            Cmd::Cancel { id } => {
+                if let Some(flag) = cancels.lock().unwrap().get(&id) {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            }
+            simple => rt.block_on(handle_simple(simple, ev_tx, clients)),
+        }
+    }
+}
+
+/// Common transfer plumbing: permit, progress callback, cancel bookkeeping.
+#[allow(clippy::too_many_arguments)]
+async fn run_transfer<F, Fut>(
+    clients: ClientMap,
+    transfers: Arc<Semaphore>,
+    server: usize,
+    id: TransferId,
+    ev_tx: Sender<Ev>,
+    cancel: Arc<AtomicBool>,
+    cancels: CancelMap,
+    run: F,
+) where
+    F: FnOnce(Arc<Client>, Progress) -> Fut,
+    Fut: std::future::Future<Output = Result<(), ApiError>>,
+{
+    let done = |result| {
+        cancels.lock().unwrap().remove(&id);
+        let _ = ev_tx.send(Ev::TransferDone { server, id, result });
+    };
+    let Some(client) = get_client(&clients, server) else {
+        done(Err(ApiError::Network("未连接".into())));
+        return;
+    };
+    // Limit concurrent transfers so a 200-file drop does not open 200 sockets.
+    let Ok(_permit) = transfers.acquire_owned().await else {
+        done(Err(ApiError::Cancelled));
+        return;
+    };
+    let progress: Progress = {
+        let ev_tx = ev_tx.clone();
+        Arc::new(move |done, total| {
+            let _ = ev_tx.send(Ev::TransferProgress {
+                server,
+                id,
+                done,
+                total,
+            });
+        })
+    };
+    let result = if cancel.load(Ordering::Relaxed) {
+        Err(ApiError::Cancelled)
+    } else {
+        run(client, progress).await
+    };
+    done(result);
+}
+
+/// Commands that finish quickly and must stay ordered relative to each other.
+async fn handle_simple(cmd: Cmd, ev_tx: Sender<Ev>, clients: ClientMap) {
+    match cmd {
+        Cmd::Connect {
+            server,
+            config,
+            credentials,
+        } => {
+            let base = config.api_base();
+            let result = match Client::new(
+                base,
+                credentials,
+                config.use_proxy,
+                config.skip_tls_verify,
+            ) {
+                Ok(client) => {
+                    let client = Arc::new(client);
+                    let probe = client.list(&RemotePath::root()).await;
+                    match probe {
+                        Ok(listing) => {
+                            // Ask who we are before handing the client over,
+                            // since the map owns it after insert.
+                            let user = client
+                                .check_auth()
+                                .await
+                                .ok()
+                                .flatten()
+                                .or(listing.user.clone());
+                            clients.lock().unwrap().insert(server, client);
+                            Ok(ConnectedInfo {
+                                user,
+                                allow_upload: listing.allow_upload,
+                                allow_delete: listing.allow_delete,
+                                allow_search: listing.allow_search,
+                                allow_archive: listing.allow_archive,
+                                auth_required: listing.auth,
+                            })
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                Err(e) => Err(e),
+            };
+            let _ = ev_tx.send(Ev::Connected { server, result });
+        }
+        Cmd::Disconnect { server } => {
+            clients.lock().unwrap().remove(&server);
+        }
+        Cmd::List { server, req, path } => {
+            let result = fetch(&clients, server, &path).await;
+            let _ = ev_tx.send(Ev::Listed {
+                server,
+                req,
+                result,
+            });
+        }
+        Cmd::TreeList { server, path } => {
+            let result = fetch(&clients, server, &path).await;
+            let _ = ev_tx.send(Ev::TreeLoaded { server, result });
+        }
+        Cmd::Search {
+            server,
+            req,
+            path,
+            query,
+        } => {
+            let result = match get_client(&clients, server) {
+                Some(client) => client.search(&path, &query).await.map(|l| (path, l)),
+                None => Err(ApiError::Network("未连接".into())),
+            };
+            let _ = ev_tx.send(Ev::Searched {
+                server,
+                req,
+                result,
+            });
+        }
+        Cmd::MkCol { server, path } => {
+            let parent = path.parent().unwrap_or_else(RemotePath::root);
+            let result = match get_client(&clients, server) {
+                Some(client) => client.create_dir(&path).await,
+                None => Err(ApiError::Network("未连接".into())),
+            };
+            let _ = ev_tx.send(Ev::Mutated {
+                server,
+                parents: vec![parent],
+                result,
+            });
+        }
+        Cmd::Delete { server, paths } => {
+            let mut parents: Vec<RemotePath> =
+                paths.iter().filter_map(|p| p.parent()).collect();
+            parents.sort();
+            parents.dedup();
+            let result = match get_client(&clients, server) {
+                Some(client) => {
+                    let mut result = Ok(());
+                    for path in &paths {
+                        if let Err(e) = client.delete(path).await {
+                            result = Err(e);
+                            break;
+                        }
+                    }
+                    result
+                }
+                None => Err(ApiError::Network("未连接".into())),
+            };
+            let _ = ev_tx.send(Ev::Mutated {
+                server,
+                parents,
+                result,
+            });
+        }
+        Cmd::Move { server, from, to } => {
+            let mut parents: Vec<RemotePath> = [from.parent(), to.parent()]
+                .into_iter()
+                .flatten()
+                .collect();
+            parents.sort();
+            parents.dedup();
+            let result = match get_client(&clients, server) {
+                Some(client) => client.move_path(&from, &to).await,
+                None => Err(ApiError::Network("未连接".into())),
+            };
+            let _ = ev_tx.send(Ev::Mutated {
+                server,
+                parents,
+                result,
+            });
+        }
+        Cmd::Copy { server, from, to } => {
+            let result = match get_client(&clients, server) {
+                Some(client) => client.copy_path(&from, &to).await,
+                None => Err(ApiError::Network("未连接".into())),
+            };
+            let parents: Vec<RemotePath> = to.parent().into_iter().collect();
+            let _ = ev_tx.send(Ev::Mutated {
+                server,
+                parents,
+                result,
+            });
+        }
+        Cmd::Upload { .. }
+        | Cmd::Download { .. }
+        | Cmd::Cancel { .. }
+        | Cmd::Shutdown => {}
+    }
+}
+
+async fn fetch(clients: &ClientMap, server: usize, path: &RemotePath) -> Result<DirResult, ApiError> {
+    match get_client(clients, server) {
+        Some(client) => client
+            .list(path)
+            .await
+            .map(|listing| DirResult {
+                path: path.clone(),
+                listing,
+            }),
+        None => Err(ApiError::Network("未连接".into())),
+    }
+}
+
+fn get_client(clients: &ClientMap, server: usize) -> Option<Arc<Client>> {
+    clients.lock().unwrap().get(&server).cloned()
+}

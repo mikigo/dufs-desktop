@@ -1,0 +1,13 @@
+[project]
+name = "dufs-desktop"
+
+[runtime]
+rust = "1.100"
+
+[tasks]
+build = "cargo build"
+run = "cargo run"
+release = "cargo build --release"
+test = "cargo test"
+fmt = "cargo fmt"
+lint = "cargo clippy --all-targets"

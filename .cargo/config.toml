@@ -1,0 +1,9 @@
+# Build output lives at a short path on purpose.
+#
+# rustc hands `dlltool` a `--temp-prefix` built from the full output directory.
+# On this machine's GNU toolchain that path is long enough to trip Windows'
+# file name limits, and every crate using `windows-sys` (i.e. nearly anything
+# GUI or network) then fails with a confusing "CreateProcess" error from
+# dlltool. A short target dir sidesteps it entirely.
+[build]
+target-dir = "./build/dufs-desktop"
