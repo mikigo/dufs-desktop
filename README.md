@@ -1,100 +1,176 @@
 # dufs-desktop
 
-A desktop file manager for [dufs](https://github.com/sigoden/dufs) servers,
-written in Rust with egui. Explorer-style layout: server picker in the top
-left, folder tree on the left, file table on the right.
+> 把 dufs 服务器上的文件，当本地文件用。
 
-## What works today
+一个用 Rust + [egui](https://github.com/emilk/egui) 写的桌面文件管理器，专门服务于
+[dufs](https://github.com/sigoden/dufs) 文件服务器。
 
-- Multiple servers, each with its own connection, history and expanded tree
-- Directory tree with lazy loading, breadcrumb / address bar, back / forward / up
-- File table: name, modified time, type, size; sort by clicking the headers
-- Double-click a folder to enter it; double-click a file to download it
-- New folder, upload, download (folders download as a zip via dufs's `?zip`),
-  rename, delete with confirmation
-- Recursive search (when the server enables `--allow-search`)
-- HTTP basic auth; passwords go to Windows Credential Manager, never the config
-- Per-server TLS-skip and proxy toggles (LAN servers default to no proxy)
-- Chinese UI with system-font CJK rendering
+打开它，你看到的不是网页版的文件列表，而是一个真正的资源管理器窗口：左边目录树、
+右边文件列表、双击进入文件夹、右键重命名或删除、拖文件进来就上传。
 
-## Running
+```
+┌───────────────────────────────────────────────────────────────────────┐
+│ ● 家里的 NAS ▾   ← → ↑ ⟲   / media / movies          🔍 搜索   🌙  ⚙ │
+├──────────────┬────────────────────────────────────────────────────────┤
+│ 文件夹        │ 名称 ▲            修改时间          类型        大小   │
+│ ▾ 家里的 NAS  │ [📁] 2026          2026-12-01 10:20  文件夹      —      │
+│   ▾ media    │ [📁] backup        2026-11-28 09:12  文件夹      —      │
+│     ▸ movies │ [🎬] movie.mkv     2026-12-10 22:10  MKV 视频   4.2 GB │
+│   ▸ backup   │ [📄] notes.txt     2026-12-10 09:00  文本文档   1.2 KB │
+├──────────────┴────────────────────────────────────────────────────────┤
+│ 128 个项目  已选择 1 项                    已保存到 D:\Downloads\... │
+└───────────────────────────────────────────────────────────────────────┘
+```
 
-Requires the project's Rust toolchain (see `envxx.toml`):
+> 方括号里是 Windows 系统图标：真实运行时 `.psd` 显示 Photoshop 图标、
+> `.docx` 显示 Word 图标，装了 7-Zip 之后 `.7z` 也会自动变成 7-Zip 的图标。
+
+## 为什么不用网页版
+
+dufs 自带的 Web UI 已经很好用了，但浏览器里始终隔着一层：
+
+| | 网页版 | dufs-desktop |
+|---|---|---|
+| 双击文件 | 浏览器另存 / 内联预览 | **用系统默认程序打开**，和本地文件一样 |
+| 文件图标 | 网页自己那套 | **Windows 原生图标**，`.psd` 就是 Photoshop 图标 |
+| 上传 | 点按钮选文件 | **直接把文件拖进窗口** |
+| 保存位置 | 浏览器下载目录，还带一堆重名后缀 | 你来定，且明确告诉你存到了哪里 |
+| 大文件 | 受浏览器内存和断连影响 | 流式传输，进度可见可取消 |
+| 多台服务器 | 开多个标签页 | 一个下拉框切换，各自保留浏览位置 |
+
+## 能做什么
+
+**浏览**
+
+- 多服务器，左上角下拉切换；每台服务器独立保存当前路径、历史记录、展开的目录
+- 左侧目录树按需加载，展开才请求——不会为了看一个文件夹把整棵树拉下来
+- 面包屑地址栏，点任意一级跳转；点空白处变成可输入路径的输入框
+- 后退 / 前进 / 上一级，和资源管理器一致
+- 两种视图：**详细列表**（名称、修改时间、类型、大小）或**图标网格**
+- 点表头排序，文件夹永远排在最前
+
+**操作**
+
+- 双击文件夹进入；**双击文件 = 下载到临时目录并用系统程序打开**
+- 右键「下载」= **另存为**，默认落在系统下载目录，保存后提示完整路径并提供「打开所在文件夹」
+- 重命名（F2）、删除（带二次确认，显示将删除哪些项）
+- 新建文件夹、上传文件、**把文件拖进窗口直接上传**（拖入文件夹时上传其顶层文件）
+- 递归搜索当前目录（需要服务端开启 `--allow-search`）
+- 文件夹下载走 dufs 的 `?zip`，服务端打包，比逐级下载快得多
+
+**快捷键**
+
+| 按键 | 动作 |
+|---|---|
+| `F5` | 刷新 |
+| `F2` | 重命名 |
+| `Backspace` | 返回上级 |
+| `Ctrl` / `Shift` + 单击 | 多选 / 范围选择 |
+| `Esc` | 关闭对话框 |
+
+**安全**
+
+- HTTP Basic 认证；密码存进 **Windows 凭据管理器**，配置文件里只有一个 `save_password` 标记
+- 每台服务器独立控制是否跳过 TLS 校验（自签证书）、是否走系统代理
+- 默认**不使用系统代理**——在内网 + 公司代理的环境下，这能省掉一半的「连不上」问题
+
+## 跑起来
+
+需要 Rust 工具链。仓库自带 `envxx.toml`：
 
 ```bat
 envxx sync
 build.bat run
 ```
 
-Or with a normal rustup toolchain, `cargo run`.
+或者用你熟悉的 rustup：`cargo run`。
 
-The build uses a short `target-dir` (`.cargo/config.toml`). This is deliberate:
-rustc passes `dlltool` a `--temp-prefix` derived from the output path, and on
-the GNU Windows toolchain a long path overflows Windows' file-name limits and
-every crate using `windows-sys` fails to build. Keep the target dir short.
+### 一个必须知道的构建细节
 
-## Configuration
+`.cargo/config.toml` 把 `target-dir` 固定到了一个**很短**的路径。这不是洁癖：
 
-`%APPDATA%\dufs-desktop\config.json`:
+rustc 调用 `dlltool` 时会传入一个由输出路径拼成的 `--temp-prefix`，在 Windows 的
+GNU 工具链上，路径稍长就会撞上文件名长度限制，报出的却是 `CreateProcess` 这种
+完全误导人的错误——几乎所有依赖 `windows-sys` 的 crate 都会挂掉。短路径能绕开它。
 
-```jsonc
-{
-  "servers": [
-    {
-      "name": "家里的 NAS",
-      "base_url": "http://192.168.1.20:5000",
-      "path_prefix": "",          // dufs --path-prefix, no leading/trailing slash
-      "username": "admin",
-      "save_password": true,      // password is in Credential Manager, not here
-      "skip_tls_verify": false,
-      "use_proxy": false,         // off by default: LAN + system proxy = broken
-      "download_dir": "D:/Downloads/dufs"
-    }
-  ],
-  "ui": { "theme": "dark" }       // dark | light | system
-}
-```
-
-Servers can also be added and edited from the UI; the file is a convenience.
-
-## Testing against a local server
+### 本地起一个服务器试试
 
 ```bat
 dufs-service.bat
 ```
 
-Then point a server at `http://127.0.0.1:5000`. The bundled `dufs.exe` and
-`sample-files/` are ignored by git.
+它等于 `dufs.exe .\sample-files -A`——用 `-A` 打开全部权限，所以传、删、搜都能试。
+然后添加服务器 `http://127.0.0.1:5000`。`dufs.exe` 和 `sample-files/` 已被 git 忽略。
 
-## Notes on the dufs API
+## 配置
 
-Behaviour that shaped the client, all verified against dufs 0.47:
+`%APPDATA%\dufs-desktop\config.json`：
 
-- `GET /path/?json` returns permissions (`allow_upload`, `allow_delete`, …) for
-  that exact directory, so the UI never needs a separate permission probe.
-- A missing directory is still `200` with `dir_exists: false`.
-- `?q=term` searches recursively and returns paths relative to the request root.
-- `MKCOL` and `PUT` create missing parents; `MOVE`/`COPY` need an absolute
-  `Destination` URL, and `MOVE` overwrites silently (the client checks first).
-- `--path-prefix` must be written without slashes (`files`, not `/files`).
+```jsonc
+{
+  "servers": [
+    {
+      "name": "家里的 NAS",          // 留空则显示为 host:port
+      "base_url": "http://192.168.1.20:5000",
+      "path_prefix": "",            // dufs --path-prefix，不要带斜杠
+      "username": "admin",
+      "save_password": true,        // 密码在凭据管理器，不写在这里
+      "skip_tls_verify": false,
+      "use_proxy": false,           // 局域网 + 系统代理 = 连不上
+      "download_dir": "D:/Downloads/dufs"
+    }
+  ],
+  "ui": { "theme": "system" },      // system | dark | light
+  "temp_dir": ""                    // 双击打开的文件暂存于此；空 = ~/.dufs-desktop
+}
+```
 
-## Layout
+服务器也可以在 UI 里增删改，配置文件只是方便你批量编辑或备份。
 
-| file | role |
+窗口大小会记住。如果存下的尺寸明显小于当前屏幕应有的默认值（比如从旧版本升级
+留下的小窗口），会被自动忽略，改用按屏幕工作区计算出的尺寸。
+
+## dufs API 里那些坑
+
+客户端的行为基本是「照着 dufs 的脾气」设计的，以下是实测（dufs 0.47）得出的结论：
+
+- `GET /path/?json` 直接返回该目录的权限（`allow_upload`、`allow_delete` …），
+  所以 UI 不需要额外的权限探测接口。
+- 目录不存在也是 `200`，靠 `dir_exists: false` 区分——不能信状态码。
+- `?q=term` 是递归搜索，返回相对请求根目录的路径。
+- `MKCOL` 和 `PUT` 会自动创建父目录；`MOVE`/`COPY` 要求 `Destination` 是绝对
+  URL，而且 **`MOVE` 会静默覆盖目标**（`Overwrite: F` 也无效），所以客户端在移动前
+  自己先查一次。
+- `--path-prefix` 必须不带斜杠（写 `files`，不是 `/files`），否则服务端 400。
+
+## 代码结构
+
+| 文件 | 职责 |
 |---|---|
-| `src/api.rs` | dufs HTTP client, typed errors, streaming transfers |
-| `src/worker.rs` | background thread + tokio; UI never blocks on network |
-| `src/state.rs` | per-server state, tree/table model, sorting, selection |
-| `src/app.rs` | egui UI: chrome, tree, table, dialogs, transfer queue |
-| `src/remote_path.rs` | percent-encoded remote paths |
-| `src/config.rs` | settings file |
-| `src/secrets.rs` | credential-store wrapper |
-| `src/theme.rs` | CJK fonts, spacing, icons, formatting |
+| `src/api.rs` | dufs HTTP 客户端、类型化错误、流式传输 |
+| `src/worker.rs` | 后台线程 + tokio；UI 线程永不因网络阻塞 |
+| `src/state.rs` | 每服务器的状态、树/表模型、排序、选择 |
+| `src/app.rs` | egui UI：工具栏、树、列表、图标视图、对话框、传输队列 |
+| `src/remote_path.rs` | 百分号编码的远端路径（`RemotePath`，禁止到处拼字符串） |
+| `src/icons.rs` | 调用 `SHGetFileInfoW` 取系统图标，按扩展名缓存 |
+| `src/shell.rs` | `ShellExecuteW` 打开文件、在资源管理器中定位 |
+| `src/config.rs` | 配置读写 |
+| `src/secrets.rs` | 凭据管理器封装 |
+| `src/theme.rs` | 中文字体、间距、字符图标、格式化 |
 
-## Not done yet
+约 5.6k 行 Rust，36 个单元测试覆盖路径编码、配置解析、自然排序、选择逻辑、
+图标查找和 shell 辅助函数。
 
-- Recursive folder upload (dropping a folder uploads its top-level files)
-- Drag files *out* to Explorer
-- Copy / move between folders from the UI (the API supports both)
-- Rate limiting, retry policy, resumable uploads
-- Light-theme polish, i18n beyond Chinese
+## 还没做的
+
+- 递归上传文件夹（拖入文件夹目前只上传其顶层文件）
+- 把文件从窗口拖**出**到资源管理器
+- UI 内的复制 / 移动（API 已支持，只差界面）
+- 断点续传、限速、失败重试
+- 浅色主题打磨，以及中文以外的界面
+
+欢迎 issue 和 PR。
+
+## License
+
+MIT
