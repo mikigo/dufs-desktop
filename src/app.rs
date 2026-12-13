@@ -57,10 +57,40 @@ pub struct UiState {
     /// Last file saved through the "另存为" flow, shown with a shortcut to
     /// reveal it in Explorer.
     pub saved_file: Option<PathBuf>,
+    /// Which page the settings window is showing.
+    pub settings_tab: SettingsTab,
     /// Previous click on a table row, for manual double-click detection.
     /// egui's built-in detection is unreliable here because the row response
     /// is rebuilt every frame.
     last_click: Option<(RemotePath, std::time::Instant)>,
+}
+
+/// Pages in the settings window, in sidebar order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Appearance,
+    Files,
+    Servers,
+    About,
+}
+
+impl SettingsTab {
+    const ALL: [SettingsTab; 4] = [
+        SettingsTab::Appearance,
+        SettingsTab::Files,
+        SettingsTab::Servers,
+        SettingsTab::About,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsTab::Appearance => "外观",
+            SettingsTab::Files => "文件",
+            SettingsTab::Servers => "服务器",
+            SettingsTab::About => "关于",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -689,11 +719,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     status_bar(app, ui);
     bottom_bar(app, ui);
 
+    let p = theme::palette(ui.ctx());
     egui::Panel::left("tree")
         .default_size(app.ui.sidebar_width)
         .resizable(true)
+        .frame(egui::Frame::NONE.fill(p.bg_panel))
         .show(ui, |ui| tree_panel(app, ui));
-    egui::CentralPanel::default().show(ui, |ui| file_panel(app, ui));
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE.fill(p.bg))
+        .show(ui, |ui| file_panel(app, ui));
 
     dialogs(app, ui.ctx());
     settings_window(app, ui.ctx());
@@ -738,7 +772,12 @@ fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
 const SEARCH_BOX_WIDTH: f32 = 160.0;
 
 fn top_bar(app: &mut App, ui: &mut Ui) {
-    egui::Panel::top("toolbar").show(ui, |ui| {
+    let chrome = egui::Frame::NONE
+        .fill(theme::palette(ui.ctx()).bg_panel)
+        .inner_margin(egui::Margin::symmetric(8, 0));
+    egui::Panel::top("toolbar")
+        .frame(chrome)
+        .show(ui, |ui| {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             // Right-to-left layout occupies all remaining width, so the right
@@ -746,15 +785,16 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
             // fills what is left. Doing it the other way round pushes the
             // left controls out of the panel entirely.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("⚙").on_hover_text("设置").clicked() {
+                use crate::theme::icons::{icon_button, Icon};
+                if icon_button(ui, Icon::Settings, true, "设置").clicked() {
                     app.ui.show_settings = true;
                 }
                 let (icon, label) = if app.ui.theme == "dark" {
-                    ("☀", "浅色")
+                    (Icon::Sun, "切换到浅色")
                 } else {
-                    ("🌙", "深色")
+                    (Icon::Moon, "切换到深色")
                 };
-                if ui.button(icon).on_hover_text(label).clicked() {
+                if icon_button(ui, icon, true, label).clicked() {
                     app.ui.theme = if app.ui.theme == "dark" {
                         "light".into()
                     } else {
@@ -838,31 +878,22 @@ fn server_label(name: &str, status: ConnStatus) -> String {
 }
 
 fn nav_buttons(app: &mut App, ui: &mut Ui) {
+    use crate::theme::icons::{icon_button, Icon};
+
     let (can_back, can_forward) = app
         .servers
         .get(app.active)
-        .map(|s| {
-            (
-                s.history_idx > 0,
-                s.history_idx + 1 < s.history.len(),
-            )
-        })
+        .map(|s| (s.history_idx > 0, s.history_idx + 1 < s.history.len()))
         .unwrap_or((false, false));
 
-    if ui
-        .add_enabled(can_back, egui::Button::new("←"))
-        .on_hover_text("后退 (Alt+←)")
-        .clicked()
+    if icon_button(ui, Icon::ChevronLeft, can_back, "后退").clicked()
         && let Some(server) = app.servers.get_mut(app.active)
         && let Some(path) = server.go_back()
     {
         app.ui.address = path.to_string();
         app.request_listing(app.active);
     }
-    if ui
-        .add_enabled(can_forward, egui::Button::new("→"))
-        .on_hover_text("前进 (Alt+→)")
-        .clicked()
+    if icon_button(ui, Icon::ChevronRight, can_forward, "前进").clicked()
         && let Some(server) = app.servers.get_mut(app.active)
         && let Some(path) = server.go_forward()
     {
@@ -874,12 +905,12 @@ fn nav_buttons(app: &mut App, ui: &mut Ui) {
         .get(app.active)
         .is_some_and(|s| !s.cwd.is_root());
     let up_target = app.servers.get(app.active).and_then(|s| s.cwd.parent());
-    if ui.add_enabled(can_up, egui::Button::new("↑")).on_hover_text("上一级").clicked()
+    if icon_button(ui, Icon::ChevronUp, can_up, "上一级").clicked()
         && let Some(parent) = up_target
     {
         app.navigate(parent, true);
     }
-    if ui.button("⟲").on_hover_text("刷新 (F5)").clicked() {
+    if icon_button(ui, Icon::Refresh, true, "刷新 (F5)").clicked() {
         app.refresh_current();
     }
 }
@@ -964,14 +995,26 @@ fn address_bar(app: &mut App, ui: &mut Ui) {
 fn search_box(app: &mut App, ui: &mut Ui) {
     let ready = app.active_state().is_some_and(|s| s.is_ready());
     let enabled = ready && app.active_state().is_some_and(|s| s.allow_search);
+    ui.horizontal(|ui| {
+        // A painted magnifier instead of an emoji, so it matches the toolbar.
+        let p = theme::palette(ui.ctx());
+        let (icon_rect, _) =
+            ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+        crate::theme::icons::paint(
+            ui.painter(),
+            crate::theme::icons::Icon::Search,
+            icon_rect,
+            p.text_faint,
+            p.bg_panel,
+        );
     ui.add_enabled_ui(enabled, |ui| {
         let resp = ui.add(
             TextEdit::singleline(&mut app.ui.search_input)
                 .desired_width(SEARCH_BOX_WIDTH)
                 .hint_text(if enabled {
-                    "🔍 搜索当前目录…"
+                    "搜索当前目录…"
                 } else {
-                    "🔍 服务器未开启搜索"
+                    "服务器未开启搜索"
                 }),
         );
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -991,17 +1034,30 @@ fn search_box(app: &mut App, ui: &mut Ui) {
                 });
             }
         }
-        if !app.ui.search_input.is_empty() && ui.button("✕").clicked() {
+        if !app.ui.search_input.is_empty()
+            && crate::theme::icons::icon_button(
+                ui,
+                crate::theme::icons::Icon::Close,
+                true,
+                "清除搜索",
+            )
+            .clicked()
+        {
             app.ui.search_input.clear();
             if let Some(server) = app.servers.get_mut(app.active) {
                 server.search_results = None;
             }
         }
     });
+    });
 }
 
 fn status_bar(app: &mut App, ui: &mut Ui) {
-    egui::Panel::bottom("status").show(ui, |ui| {
+    egui::Panel::bottom("status")
+        .frame(egui::Frame::NONE
+            .fill(theme::palette(ui.ctx()).bg_panel)
+            .inner_margin(egui::Margin::symmetric(8, 0)))
+        .show(ui, |ui| {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             // Right-aligned widgets are laid out first: a right-to-left layout
@@ -1162,15 +1218,27 @@ fn bottom_bar(app: &mut App, ui: &mut Ui) {
 }
 
 fn tree_panel(app: &mut App, ui: &mut Ui) {
-    ui.add_space(4.0);
+    ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new("文件夹").strong());
+        ui.label(
+            RichText::new("文件夹")
+                .strong()
+                .size(crate::theme::tokens::font::BODY),
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.small_button("⟲").on_hover_text("刷新").clicked() {
+            if crate::theme::icons::icon_button(
+                ui,
+                crate::theme::icons::Icon::Refresh,
+                true,
+                "刷新",
+            )
+            .clicked()
+            {
                 app.refresh_current();
             }
         });
     });
+    ui.add_space(4.0);
     ui.separator();
 
     // Copy what the tree needs, then release the borrow of `app.servers` so
@@ -1391,25 +1459,20 @@ fn file_panel(app: &mut App, ui: &mut Ui) {
     let _ = has_selection;
 
     ui.horizontal(|ui| {
-        if ui
-            .add_enabled(upload_enabled, egui::Button::new("⬆ 上传文件"))
-            .clicked()
+        use crate::theme::icons::{icon_text_button, Icon};
+        if icon_text_button(ui, Icon::Upload, "上传", upload_enabled, "上传文件").clicked()
             && let Some(files) = rfd::FileDialog::new().pick_files()
         {
             for f in files {
                 app.start_upload(f);
             }
         }
-        if ui
-            .add_enabled(upload_enabled, egui::Button::new("＋ 新建文件夹"))
+        if icon_text_button(ui, Icon::FolderPlus, "新建文件夹", upload_enabled, "在当前目录新建文件夹")
             .clicked()
         {
             app.dialogs = Dialogs::NewFolder(String::new());
         }
-        if ui
-            .add_enabled(delete_enabled, egui::Button::new("🗑 删除"))
-            .clicked()
-        {
+        if icon_text_button(ui, Icon::Trash, "删除", delete_enabled, "删除选中项").clicked() {
             app.dialogs = Dialogs::ConfirmDelete {
                 paths: app
                     .servers
@@ -1422,12 +1485,12 @@ fn file_panel(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new("只读").weak());
         }
         ui.separator();
-        // Single toggle: the label shows what clicking it will switch *to*.
+        // Single toggle: the icon shows what clicking it will switch *to*.
         let (next_icon, next_hint) = match app.ui.view_mode {
-            ViewMode::List => ("▦ 图标视图", "切换到图标视图"),
-            ViewMode::Icons => ("☰ 列表视图", "切换到列表视图"),
+            ViewMode::List => (Icon::Grid, "切换到图标视图"),
+            ViewMode::Icons => (Icon::List, "切换到列表视图"),
         };
-        if ui.small_button(next_icon).on_hover_text(next_hint).clicked() {
+        if crate::theme::icons::icon_button(ui, next_icon, true, next_hint).clicked() {
             app.ui.view_mode = match app.ui.view_mode {
                 ViewMode::List => ViewMode::Icons,
                 ViewMode::Icons => ViewMode::List,
@@ -1992,107 +2055,468 @@ fn settings_window(app: &mut App, ctx: &egui::Context) {
         .open(&mut open)
         .resizable(false)
         .collapsible(false)
+        .default_width(720.0)
+        .min_width(720.0)
         .show(ctx, |ui| {
-            ui.heading("外观");
+            let p = theme::palette(ui.ctx());
+            // Pin the width: egui sizes windows to their content otherwise,
+            // and the settings body would shrink to the widest label.
+            ui.set_width(720.0);
+            ui.spacing_mut().item_spacing = egui::vec2(
+                crate::theme::tokens::space::SM,
+                crate::theme::tokens::space::SM,
+            );
+
+            // Fixed body height so switching pages never resizes the window.
+            let body_h = 420.0;
+            ui.horizontal_top(|ui| {
+                // ---- sidebar ----
+                egui::Frame::NONE
+                    .fill(p.bg_panel)
+                    .inner_margin(egui::Margin::symmetric(8, 8))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .show(ui, |ui| {
+                        ui.set_width(148.0);
+                        ui.set_height(body_h - 16.0);
+                        ui.vertical(|ui| {
+                            for tab in SettingsTab::ALL {
+                                let selected = app.ui.settings_tab == tab;
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 30.0),
+                                    egui::Sense::click(),
+                                );
+                                if selected {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        egui::CornerRadius::same(4),
+                                        p.bg_selected,
+                                    );
+                                    // Accent bar on the left edge.
+                                    ui.painter().rect_filled(
+                                        egui::Rect::from_min_size(
+                                            rect.left_top(),
+                                            egui::vec2(2.0, rect.height()),
+                                        ),
+                                        egui::CornerRadius::same(1),
+                                        p.accent,
+                                    );
+                                } else if resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        egui::CornerRadius::same(4),
+                                        p.bg_hover,
+                                    );
+                                }
+                                ui.painter().text(
+                                    egui::pos2(rect.left() + 12.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    tab.label(),
+                                    egui::FontId::proportional(
+                                        crate::theme::tokens::font::BODY,
+                                    ),
+                                    if selected { p.text } else { p.text_muted },
+                                );
+                                if resp.clicked() {
+                                    app.ui.settings_tab = tab;
+                                }
+                            }
+                        });
+                    });
+
+                ui.add_space(crate::theme::tokens::space::MD);
+
+                // ---- content ----
+                egui::ScrollArea::vertical()
+                    .max_height(body_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let width = ui.available_width();
+                        // The scroll area inherits the parent row's horizontal
+                        // layout; a vertical wrapper is what makes sections
+                        // stack instead of flowing side by side.
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(width, body_h),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                        ui.set_width(width);
+                        match app.ui.settings_tab {
+                            SettingsTab::Appearance => settings_appearance(app, ui, ctx),
+                            SettingsTab::Files => settings_files(app, ui),
+                            SettingsTab::Servers => settings_servers(app, ui),
+                            SettingsTab::About => settings_about(app, ui),
+                        }
+                            },
+                        );
+                    });
+            });
+
+            ui.add_space(crate::theme::tokens::space::SM);
+            ui.separator();
+            ui.add_space(crate::theme::tokens::space::XS);
             ui.horizontal(|ui| {
-                ui.label("主题");
-                for (value, label) in [("system", "跟随系统"), ("dark", "深色"), ("light", "浅色")] {
+                if app.config_dirty {
+                    ui.label(
+                        RichText::new("有未保存的更改")
+                            .small()
+                            .color(p.warn),
+                    );
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let save = ui.add(
+                        egui::Button::new(RichText::new("保存").color(egui::Color32::WHITE))
+                            .fill(p.accent)
+                            .corner_radius(egui::CornerRadius::same(4))
+                            .min_size(egui::vec2(72.0, 28.0)),
+                    );
+                    if save.clicked() {
+                        app.save_config();
+                        app.set_status("设置已保存", false);
+                    }
                     if ui
-                        .selectable_label(app.ui.theme == value, label)
+                        .add(
+                            egui::Button::new("关闭")
+                                .min_size(egui::vec2(72.0, 28.0))
+                                .corner_radius(egui::CornerRadius::same(4)),
+                        )
                         .clicked()
                     {
-                        app.ui.theme = value.into();
-                        theme::apply_theme(ctx, value);
-                        app.config_dirty = true;
-                    }
-                }
-            });
-            ui.separator();
-            ui.heading("文件");
-            ui.horizontal(|ui| {
-                ui.label("临时目录");
-                let hint = format!(
-                    "双击打开的文件会先下载到这里（默认 {}）",
-                    crate::config::default_temp_dir().display()
-                );
-                ui.add(
-                    TextEdit::singleline(&mut app.config.temp_dir)
-                        .desired_width(300.0)
-                        .hint_text(hint.clone()),
-                )
-                .on_hover_text(hint);
-                if ui.small_button("浏览…").clicked()
-                    && let Some(dir) = rfd::FileDialog::new()
-                        .set_directory(app.config.temp_dir())
-                        .pick_folder()
-                {
-                    app.config.temp_dir = dir.display().to_string();
-                    app.config_dirty = true;
-                }
-            });
-            ui.label(
-                RichText::new(format!(
-                    "当前使用：{}",
-                    app.config.temp_dir().display()
-                ))
-                .weak(),
-            );
-            ui.separator();
-            ui.heading("服务器");
-            if app.servers.is_empty() {
-                ui.label(RichText::new("还没有服务器。").weak());
-            }
-            let mut delete: Option<usize> = None;
-            for (i, server) in app.servers.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(server.config.display_name());
-                    ui.label(RichText::new(server.config.api_base()).weak());
-                    if ui.small_button("编辑").clicked() {
-                        app.dialogs =
-                            Dialogs::EditServer(ServerForm::from_config(i, &server.config));
-                    }
-                    if ui.small_button("删除").clicked() {
-                        delete = Some(i);
+                        app.ui.show_settings = false;
                     }
                 });
-            }
-            if ui.button("＋ 添加服务器").clicked() {
-                app.dialogs = Dialogs::AddServer(ServerForm::default());
-            }
-            if let Some(i) = delete {
-                let old_len = app.servers.len();
-                let removed = app.servers.remove(i);
-                if removed.config.save_password {
-                    secrets::forget(&removed.config);
-                }
-                app.config.servers.remove(i);
-                // Worker clients are keyed by server index, and every index
-                // after the removed one shifts down. Dropping only the removed
-                // server would leave clients attached to the wrong entries, so
-                // clear the whole pool and reconnect.
-                for idx in 0..old_len {
-                    app.worker.send(Cmd::Disconnect { server: idx });
-                }
-                app.active = app.active.min(app.servers.len().saturating_sub(1));
-                if !app.servers.is_empty() {
-                    app.connect(app.active);
-                }
-                app.config_dirty = true;
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("保存设置").clicked() {
-                    app.save_config();
-                    app.set_status("设置已保存", false);
-                }
-                if app.config_dirty {
-                    ui.label(RichText::new("有未保存的更改").weak());
-                }
             });
         });
     if !open {
         app.ui.show_settings = false;
     }
+}
+
+/// A group heading plus its explanatory line, stacked vertically.
+///
+/// Wrapped in `vertical` because the settings body is filled by callers that
+/// may already be inside a horizontal layout; without this the heading and
+/// the section after it end up side by side.
+fn settings_section(ui: &mut egui::Ui, title: &str, hint: &str) {
+    ui.vertical(|ui| {
+        let p = theme::palette(ui.ctx());
+        ui.add_space(crate::theme::tokens::space::XS);
+        ui.label(
+            RichText::new(title)
+                .strong()
+                .size(crate::theme::tokens::font::SUBHEAD),
+        );
+        if !hint.is_empty() {
+            ui.label(RichText::new(hint).small().color(p.text_faint));
+        }
+        ui.add_space(crate::theme::tokens::space::SM);
+    });
+}
+
+fn settings_appearance(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
+    let p = theme::palette(ui.ctx());
+    settings_section(ui, "主题", "界面配色。跟随系统会随 Windows 的深浅色切换。");
+
+    let options = [("system", "跟随系统"), ("dark", "深色"), ("light", "浅色")];
+    let cell_w = 96.0;
+    let cell_h = 30.0;
+    let total_w = cell_w * options.len() as f32;
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(total_w, cell_h), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(6), p.bg_sunken);
+    for (i, (value, label)) in options.iter().enumerate() {
+        let cell = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + i as f32 * cell_w, rect.top()),
+            egui::vec2(cell_w, cell_h),
+        );
+        let resp = ui.interact(cell, ui.scope_id().with(("theme", value)), egui::Sense::click());
+        let active = app.ui.theme == *value;
+        if active {
+            ui.painter().rect_filled(
+                cell.shrink(2.0),
+                egui::CornerRadius::same(5),
+                p.bg_elevated,
+            );
+            ui.painter().rect_stroke(
+                cell.shrink(2.0),
+                egui::CornerRadius::same(5),
+                egui::Stroke::new(1.0, p.accent),
+                egui::StrokeKind::Inside,
+            );
+        } else if resp.hovered() {
+            ui.painter().rect_filled(
+                cell.shrink(2.0),
+                egui::CornerRadius::same(5),
+                p.bg_hover,
+            );
+        }
+        ui.painter().text(
+            cell.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(crate::theme::tokens::font::BODY),
+            if active { p.text } else { p.text_muted },
+        );
+        if resp.clicked() && !active {
+            app.ui.theme = (*value).into();
+            theme::apply_theme(ctx, value);
+            app.config_dirty = true;
+        }
+    }
+
+    ui.add_space(crate::theme::tokens::space::LG);
+    ui.separator();
+    ui.add_space(crate::theme::tokens::space::SM);
+
+    settings_section(ui, "视图", "文件列表默认以哪种方式展示。");
+    ui.horizontal(|ui| {
+        for (mode, label) in [(ViewMode::List, "列表"), (ViewMode::Icons, "图标")] {
+            let active = app.ui.view_mode == mode;
+            if ui
+                .add(
+                    egui::Button::new(label)
+                        .min_size(egui::vec2(80.0, 26.0))
+                        .corner_radius(egui::CornerRadius::same(4))
+                        .fill(if active { p.bg_selected } else { p.bg_sunken }),
+                )
+                .clicked()
+            {
+                app.ui.view_mode = mode;
+            }
+        }
+    });
+}
+
+fn settings_files(app: &mut App, ui: &mut egui::Ui) {
+    let p = theme::palette(ui.ctx());
+    settings_section(
+        ui,
+        "临时目录",
+        "双击文件时先下载到这里，再用系统程序打开。",
+    );
+
+    ui.add_space(crate::theme::tokens::space::XS);
+    ui.horizontal(|ui| {
+        let avail = ui.available_width() - 96.0;
+        ui.add(
+            TextEdit::singleline(&mut app.config.temp_dir)
+                .desired_width(avail.max(200.0))
+                .hint_text(format!(
+                    "留空则使用 {}",
+                    crate::config::default_temp_dir().display()
+                )),
+        );
+        if ui
+            .add(egui::Button::new("浏览…").min_size(egui::vec2(72.0, 26.0)))
+            .clicked()
+            && let Some(dir) = rfd::FileDialog::new()
+                .set_directory(app.config.temp_dir())
+                .pick_folder()
+        {
+            app.config.temp_dir = dir.display().to_string();
+            app.config_dirty = true;
+        }
+    });
+    ui.add_space(crate::theme::tokens::space::XS);
+    ui.label(
+        RichText::new(format!("当前使用：{}", app.config.temp_dir().display()))
+            .small()
+            .color(p.text_faint),
+    );
+
+    ui.add_space(crate::theme::tokens::space::LG);
+
+    settings_section(
+        ui,
+        "下载目录",
+        "右键「下载」时另存为对话框的默认位置，跟随系统下载目录。",
+    );
+    if let Some(server) = app.servers.get(app.active) {
+        ui.label(
+            RichText::new(server.config.download_dir.display().to_string())
+                .small()
+                .color(p.text_muted),
+        );
+    }
+}
+
+fn settings_servers(app: &mut App, ui: &mut egui::Ui) {
+    let p = theme::palette(ui.ctx());
+    let dark = ui.visuals().dark_mode;
+    settings_section(ui, "服务器", "单击卡片切换，右侧按钮可编辑或删除。");
+
+    if app.servers.is_empty() {
+        ui.label(RichText::new("还没有服务器。").color(p.text_faint));
+        ui.add_space(crate::theme::tokens::space::SM);
+    }
+
+    let mut pick: Option<usize> = None;
+    let mut edit: Option<usize> = None;
+    let mut delete: Option<usize> = None;
+
+    for (i, server) in app.servers.iter().enumerate() {
+        let active = i == app.active;
+        let (rect, resp) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), 58.0),
+            egui::Sense::click(),
+        );
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(6),
+            if active {
+                p.bg_selected
+            } else if resp.hovered() {
+                p.bg_hover
+            } else {
+                p.bg_panel
+            },
+        );
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(6),
+            egui::Stroke::new(1.0, if active { p.accent } else { p.line(dark) }),
+            egui::StrokeKind::Inside,
+        );
+
+        let dot = egui::pos2(rect.left() + 14.0, rect.top() + 20.0);
+        let dot_color = match server.status {
+            ConnStatus::Ready => p.success,
+            ConnStatus::Connecting => p.warn,
+            ConnStatus::Failed => p.danger,
+            ConnStatus::Disconnected => p.text_faint,
+        };
+        ui.painter().circle_filled(dot, 3.5, dot_color);
+
+        ui.painter().text(
+            egui::pos2(rect.left() + 26.0, rect.top() + 20.0),
+            egui::Align2::LEFT_CENTER,
+            server.config.display_name(),
+            egui::FontId::proportional(crate::theme::tokens::font::BODY),
+            p.text,
+        );
+        ui.painter().text(
+            egui::pos2(rect.left() + 14.0, rect.top() + 40.0),
+            egui::Align2::LEFT_CENTER,
+            server.config.api_base(),
+            egui::FontId::proportional(crate::theme::tokens::font::CAPTION),
+            p.text_muted,
+        );
+        let badge = if server.allow_upload { "可写" } else { "只读" };
+        ui.painter().text(
+            egui::pos2(rect.right() - 110.0, rect.top() + 40.0),
+            egui::Align2::RIGHT_CENTER,
+            badge,
+            egui::FontId::proportional(crate::theme::tokens::font::CAPTION),
+            if server.allow_upload { p.success } else { p.warn },
+        );
+
+        // Action buttons overlaid on the card's top-right corner.
+        let edit_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 44.0, rect.top() + 20.0),
+            egui::vec2(40.0, 20.0),
+        );
+        let del_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 84.0, rect.top() + 20.0),
+            egui::vec2(40.0, 20.0),
+        );
+        let edit_resp =
+            ui.interact(edit_rect, ui.scope_id().with(("edit-server", i)), egui::Sense::click());
+        let del_resp =
+            ui.interact(del_rect, ui.scope_id().with(("del-server", i)), egui::Sense::click());
+        ui.painter().text(
+            edit_resp.rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "编辑",
+            egui::FontId::proportional(crate::theme::tokens::font::CAPTION),
+            if edit_resp.hovered() { p.accent } else { p.text_muted },
+        );
+        ui.painter().text(
+            del_resp.rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "删除",
+            egui::FontId::proportional(crate::theme::tokens::font::CAPTION),
+            p.danger,
+        );
+
+        if resp.clicked() {
+            pick = Some(i);
+        }
+        if edit_resp.clicked() {
+            edit = Some(i);
+        }
+        if del_resp.clicked() {
+            delete = Some(i);
+        }
+        ui.add_space(crate::theme::tokens::space::XS);
+    }
+
+    ui.add_space(crate::theme::tokens::space::SM);
+    if ui
+        .add(
+            egui::Button::new("＋ 添加服务器…")
+                .min_size(egui::vec2(120.0, 28.0))
+                .corner_radius(egui::CornerRadius::same(4))
+                .fill(p.bg_sunken),
+        )
+        .clicked()
+    {
+        app.dialogs = Dialogs::AddServer(ServerForm::default());
+    }
+
+    if let Some(i) = edit {
+        app.dialogs = Dialogs::EditServer(ServerForm::from_config(i, &app.servers[i].config));
+    }
+    if let Some(i) = pick {
+        app.active = i;
+        if app
+            .servers
+            .get(i)
+            .is_some_and(|s| s.status == ConnStatus::Disconnected)
+        {
+            app.connect(i);
+        }
+    }
+    if let Some(i) = delete {
+        let old_len = app.servers.len();
+        let removed = app.servers.remove(i);
+        if removed.config.save_password {
+            secrets::forget(&removed.config);
+        }
+        app.config.servers.remove(i);
+        // Worker clients are keyed by index; dropping one shifts every later
+        // index, so clear the whole pool and reconnect.
+        for idx in 0..old_len {
+            app.worker.send(Cmd::Disconnect { server: idx });
+        }
+        app.active = app.active.min(app.servers.len().saturating_sub(1));
+        if !app.servers.is_empty() {
+            app.connect(app.active);
+        }
+        app.config_dirty = true;
+    }
+}
+
+fn settings_about(_app: &mut App, ui: &mut egui::Ui) {
+    let p = theme::palette(ui.ctx());
+    ui.add_space(crate::theme::tokens::space::SM);
+    ui.label(
+        RichText::new("dufs-desktop")
+            .strong()
+            .size(crate::theme::tokens::font::TITLE),
+    );
+    ui.label(
+        RichText::new(format!("版本 {}", env!("CARGO_PKG_VERSION")))
+            .small()
+            .color(p.text_faint),
+    );
+    ui.add_space(crate::theme::tokens::space::MD);
+    ui.label("把 dufs 服务器上的文件，当本地文件用。");
+    ui.add_space(crate::theme::tokens::space::MD);
+
+    let path = crate::config::Config::path()
+        .map(|p: std::path::PathBuf| p.display().to_string())
+        .unwrap_or_else(|| "（无法定位配置目录）".into());
+    ui.label(RichText::new("配置文件").small().color(p.text_faint));
+    ui.label(RichText::new(path).small().color(p.text_muted));
 }
 
 fn dialogs(app: &mut App, ctx: &egui::Context) {

@@ -1,17 +1,24 @@
-//! Visual setup: CJK-capable fonts and the Explorer-ish spacing.
-//!
-//! egui ships no CJK glyphs, so every Chinese file name would render as
-//! tofu boxes without this. The fonts are loaded from the Windows font
-//! directory at startup rather than bundled, which keeps the binary small and
-//! gets the same look as the rest of the OS.
+//! Visual setup: fonts, palettes, and the egui `Visuals` they map onto.
+
+pub mod icons;
+pub mod tokens;
+pub mod visuals;
 
 use std::sync::Arc;
 
 use eframe::egui;
 
-/// Fonts to install, in fallback order. `msyh.ttc` is Microsoft YaHei (the
-/// Windows UI font for Chinese). None of these contain emoji, so the icon
-/// glyphs used by the file table need Segoe UI Emoji appended after them.
+/// Fonts to install, in fallback order.
+///
+/// Latin first: Segoe UI's narrower Latin glyphs keep numbers and file
+/// extensions tight, and CJK falls through to Microsoft YaHei only where
+/// Segoe has no glyph. That ordering also makes `128 个项目` read evenly,
+/// which a CJK-first stack does not (YaHei's Latin is noticeably wider).
+const LATIN_FONTS: &[&str] = &[
+    r"C:\Windows\Fonts\segoeui.ttf",
+    r"C:\Windows\Fonts\segoeuisl.ttf",
+];
+
 const CJK_FONTS: &[&str] = &[
     r"C:\Windows\Fonts\msyh.ttc",
     r"C:\Windows\Fonts\msyhl.ttc",
@@ -19,57 +26,119 @@ const CJK_FONTS: &[&str] = &[
     r"C:\Windows\Fonts\Deng.ttf",
 ];
 
-/// Monochrome-friendly emoji font. Segoe UI Emoji renders the folder/file
-/// glyphs as coloured bitmaps; Segoe UI Symbol is the fallback for Windows
-/// installs where the emoji collection is missing.
+/// Monospace companions: Consolas for Latin, then a CJK font so Chinese in a
+/// monospace context (file sizes, paths) still renders.
+const MONO_FONTS: &[&str] = &[
+    r"C:\Windows\Fonts\consola.ttf",
+    r"C:\Windows\Fonts\msyh.ttc",
+];
+
 const EMOJI_FONTS: &[&str] = &[
     r"C:\Windows\Fonts\seguiemj.ttf",
     r"C:\Windows\Fonts\seguisym.ttf",
 ];
 
-pub fn install_fonts(ctx: &egui::Context) {
+/// Build a [`egui::FontDefinitions`] from the font files present on disk.
+///
+/// Missing files are skipped rather than fatal: a stripped Windows image
+/// should still start, just with less coverage.
+pub fn load_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
 
-    let add = |path: &str, prefix: &str, fonts: &mut egui::FontDefinitions| -> bool {
+    fn add(
+        path: &str,
+        prefix: &str,
+        family: egui::FontFamily,
+        append: bool,
+        fonts: &mut egui::FontDefinitions,
+    ) {
         let Ok(bytes) = std::fs::read(path) else {
-            return false;
+            return;
         };
         let name = format!("{prefix}-{}", fonts.font_data.len());
         fonts
             .font_data
             .insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
-        // Appended after the built-in font so Latin text keeps egui's metrics,
-        // and other scripts fall through to this font only where the earlier
-        // ones have no glyph.
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            fonts.families.entry(family).or_default().push(name.clone());
+        let list = fonts.families.entry(family).or_default();
+        if append {
+            list.push(name);
+        } else {
+            list.insert(0, name);
         }
-        true
-    };
+    }
 
+    // Proportional: built-in Latin is replaced by Segoe UI, then CJK, then
+    // emoji as the last resort.
+    for path in LATIN_FONTS {
+        add(path, "latin", egui::FontFamily::Proportional, true, &mut fonts);
+    }
     for path in CJK_FONTS {
-        add(path, "cjk", &mut fonts);
+        add(path, "cjk", egui::FontFamily::Proportional, true, &mut fonts);
     }
-    // Emoji last: it wins only for glyphs nothing else has.
     for path in EMOJI_FONTS {
-        add(path, "emoji", &mut fonts);
+        add(path, "emoji", egui::FontFamily::Proportional, true, &mut fonts);
     }
 
-    ctx.set_fonts(fonts);
+    // Monospace: keep the built-in monospace first (it is what egui's layout
+    // metrics assume), then Consolas for a nicer look, then CJK.
+    for path in MONO_FONTS {
+        add(path, "mono", egui::FontFamily::Monospace, true, &mut fonts);
+    }
+    for path in CJK_FONTS {
+        add(path, "mono-cjk", egui::FontFamily::Monospace, true, &mut fonts);
+    }
+
+    fonts
 }
 
-/// Apply spacing closer to a native file manager: denser rows, smaller gaps.
+pub fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(load_fonts());
+}
+
+/// Type scale, applied to both themes.
+fn text_styles() -> std::collections::BTreeMap<egui::TextStyle, egui::FontId> {
+    use egui::{FontFamily, FontId, TextStyle};
+    let mut map = std::collections::BTreeMap::new();
+    map.insert(
+        TextStyle::Small,
+        FontId::new(tokens::font::CAPTION, FontFamily::Proportional),
+    );
+    map.insert(
+        TextStyle::Body,
+        FontId::new(tokens::font::BODY, FontFamily::Proportional),
+    );
+    map.insert(
+        TextStyle::Button,
+        FontId::new(tokens::font::BODY, FontFamily::Proportional),
+    );
+    map.insert(
+        TextStyle::Monospace,
+        FontId::new(tokens::font::BODY, FontFamily::Monospace),
+    );
+    map.insert(
+        TextStyle::Heading,
+        FontId::new(tokens::font::TITLE, FontFamily::Proportional),
+    );
+    map
+}
+
+/// Install spacing, type scale and both palettes.
 ///
-/// egui 0.38 keeps one style per theme, so both are adjusted; otherwise
-/// switching to light mode would restore the default spacing.
+/// Called once at startup. `apply_theme` only flips which of the two
+/// already-installed styles is active.
 pub fn install_style(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
+        style.text_styles = text_styles();
+
         let s = &mut style.spacing;
-        s.item_spacing = egui::vec2(6.0, 2.0);
-        s.button_padding = egui::vec2(8.0, 3.0);
-        s.interact_size.y = 22.0;
-        // Striping is configured per table style in egui 0.38.
-        style.visuals.table.striped = false;
+        s.item_spacing = egui::vec2(tokens::space::SM, tokens::space::XS);
+        s.button_padding = egui::vec2(tokens::space::SM, tokens::space::XS);
+        s.interact_size.y = 26.0;
+        s.menu_margin = egui::Margin::same(6);
+        s.indent = tokens::metric::TREE_INDENT;
+        s.scroll = egui::style::ScrollStyle::solid();
+
+        visuals::apply(style);
     });
 }
 
@@ -81,10 +150,16 @@ pub fn apply_theme(ctx: &egui::Context, theme: &str) {
     });
 }
 
-/// A folder glyph for the tree and table. Plain monochrome symbols, not
-/// emoji: the coloured emoji bitmaps render at inconsistent sizes and clash
-/// with both themes. These come from Segoe UI Symbol on Windows and are
-/// covered by the CJK fonts' fallback chain as well.
+/// The palette for the currently active theme.
+pub fn palette(ctx: &egui::Context) -> &'static tokens::Palette {
+    if ctx.theme() == egui::Theme::Dark {
+        &tokens::Palette::DARK
+    } else {
+        &tokens::Palette::LIGHT
+    }
+}
+
+/// A folder glyph for the tree and table.
 pub fn dir_icon() -> &'static str {
     // Deliberately not "▸": that is the tree's expand/collapse chevron, and a
     // collapsed folder would otherwise read as "▸ ▸ name".
@@ -171,7 +246,6 @@ mod tests {
 
     #[test]
     fn formats_mtime_from_millis() {
-        // 1796971207578 ms == 2026-12-11 06:40:07 UTC
         assert_eq!(format_mtime(1_796_971_207_578), "2026-12-11 06:40");
     }
 
@@ -186,8 +260,16 @@ mod tests {
         assert_eq!(file_icon("archive.tar.gz"), "▤");
         assert_eq!(file_icon("noext"), "▢");
         assert_eq!(file_icon("UPPER.PDF"), "▧");
-        // One glyph, so columns stay aligned.
         assert_eq!(dir_icon().chars().count(), 1);
         assert_eq!(file_icon("x.txt").chars().count(), 1);
+    }
+
+    #[test]
+    fn font_loading_never_panics_on_this_machine() {
+        // The exact faces available vary by install; the contract is that
+        // loading returns a usable set rather than failing.
+        let fonts = load_fonts();
+        assert!(!fonts.font_data.is_empty());
+        assert!(fonts.families.contains_key(&egui::FontFamily::Proportional));
     }
 }

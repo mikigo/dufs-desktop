@@ -1,0 +1,354 @@
+//! Hand-drawn line icons.
+//!
+//! The toolbar used to mix glyphs from different fonts (`⬆`, `＋`, `🗑`, `⚙`,
+//! `🌙`). Each font gives them a different weight, size and baseline, and the
+//! emoji ones render in colour — so a row of them looks like a ransom note.
+//!
+//! These are painted instead: one 16×16 grid, 1.5px strokes, round caps, and
+//! a single colour chosen by the caller. That gives every button the same
+//! optical weight at any DPI, which glyphs cannot.
+//!
+//! Add a new icon by writing a `paint_*` function and listing it in
+//! [`Icon`]; the unit tests check that every variant paints something.
+
+use eframe::egui::{self, Color32, Pos2, Rect, Response, Sense, Stroke, Vec2};
+
+/// Every icon the UI uses.
+///
+/// A few variants are reserved for upcoming surfaces (settings close button,
+/// dropdown affordances); they are tested along with the rest so adding the
+/// call site cannot break them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
+pub enum Icon {
+    Upload,
+    FolderPlus,
+    Trash,
+    List,
+    Grid,
+    Settings,
+    Moon,
+    Sun,
+    Refresh,
+    Search,
+    ChevronLeft,
+    ChevronRight,
+    ChevronUp,
+    ChevronDown,
+    Close,
+    Plus,
+}
+
+impl Icon {
+    /// Natural canvas size in points. Icons are drawn on a 16×16 grid and
+    /// scaled from there.
+    pub const CANVAS: f32 = 16.0;
+
+    /// Draw into `rect`. `bg` is the surface behind the icon, needed because
+    /// the crescent is carved with a disc in that colour.
+    fn paint(self, p: &egui::Painter, rect: Rect, stroke: Stroke, bg: Color32) {
+        // Work in a normalised 0..16 space, then map to the target rect. Keeps
+        // every path below readable as plain coordinates.
+        let s = rect.width() / Self::CANVAS;
+        let o = rect.min;
+        let pt = |x: f32, y: f32| Pos2::new(o.x + x * s, o.y + y * s);
+        let line = |pts: &[(f32, f32)]| {
+            let v: Vec<Pos2> = pts.iter().map(|&(x, y)| pt(x, y)).collect();
+            p.add(egui::Shape::line(v, stroke));
+        };
+
+        match self {
+            Icon::Upload => {
+                // Shaft, arrow head, and the tray line.
+                line(&[(8.0, 2.5), (8.0, 11.0)]);
+                line(&[(4.5, 6.0), (8.0, 2.5), (11.5, 6.0)]);
+                line(&[(3.0, 13.5), (13.0, 13.5)]);
+            }
+            Icon::FolderPlus => {
+                // Folder outline with the tab on the top-left.
+                line(&[
+                    (2.0, 12.5),
+                    (2.0, 4.5),
+                    (6.5, 4.5),
+                    (7.5, 6.0),
+                    (14.0, 6.0),
+                    (14.0, 12.5),
+                    (2.0, 12.5),
+                ]);
+                // Small plus in the lower-right corner.
+                line(&[(10.5, 9.0), (10.5, 12.0)]);
+                line(&[(9.0, 10.5), (12.0, 10.5)]);
+            }
+            Icon::Trash => {
+                // Lid line, a handle, then a tapered body with two inner
+                // ribs. Coordinates run 1..15 so it fills the canvas.
+                line(&[(1.8, 4.2), (14.2, 4.2)]);
+                line(&[(5.6, 4.2), (5.6, 2.2), (10.4, 2.2), (10.4, 4.2)]);
+                line(&[(3.6, 4.2), (4.6, 14.2)]);
+                line(&[(12.4, 4.2), (11.4, 14.2)]);
+                line(&[(4.6, 14.2), (11.4, 14.2)]);
+                line(&[(6.4, 6.8), (6.7, 11.6)]);
+                line(&[(9.6, 6.8), (9.3, 11.6)]);
+            }
+            Icon::List => {
+                for y in [4.5, 8.0, 11.5] {
+                    p.circle_filled(pt(3.0, y), 0.9 * s, stroke.color);
+                    line(&[(5.5, y), (13.5, y)]);
+                }
+            }
+            Icon::Grid => {
+                let cell = 4.6;
+                let gap = 1.2;
+                for (cx, cy) in [(2.4, 2.4), (2.4 + cell + gap, 2.4), (2.4, 2.4 + cell + gap), (2.4 + cell + gap, 2.4 + cell + gap)] {
+                    let r = Rect::from_min_size(pt(cx, cy), Vec2::new(cell * s, cell * s));
+                    p.rect_stroke(r, 1.0 * s, stroke, egui::StrokeKind::Middle);
+                }
+            }
+            Icon::Settings => {
+                // Three sliders read more clearly than a gear at this size.
+                // Evenly spaced, knobs alternating so it does not look like a
+                // list icon.
+                for (y, knob_x) in [(4.0, 10.2), (8.0, 5.8), (12.0, 11.0)] {
+                    line(&[(2.0, y), (14.0, y)]);
+                    p.circle_filled(pt(knob_x, y), 1.9 * s, stroke.color);
+                }
+            }
+            Icon::Moon => {
+                // Crescent as two discs: a filled disc, then a background-
+                // coloured disc offset up-right to carve the "bite".
+                //
+                // `convex_polygon` cannot express a crescent (it is concave),
+                // so this is the only flat-shape way to draw one.
+                p.circle_filled(pt(8.0, 8.0), 5.4 * s, stroke.color);
+                p.circle_filled(pt(10.6, 5.6), 4.6 * s, bg);
+            }
+            Icon::Sun => {
+                p.circle_stroke(pt(8.0, 8.0), 3.2 * s, stroke);
+                for (dx, dy) in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
+                    line(&[
+                        (8.0 + dx * 5.6, 8.0 + dy * 5.6),
+                        (8.0 + dx * 7.0, 8.0 + dy * 7.0),
+                    ]);
+                }
+            }
+            Icon::Refresh => {
+                // Nearly a full ring with a gap at the top-right, plus a
+                // triangular head pointing along the tangent. Drawn from
+                // explicit angles so the gap always lands in the same place.
+                let c = pt(8.0, 8.0);
+                let r = 5.2 * s;
+                let start = -30.0_f32.to_radians();
+                let sweep = 300.0_f32.to_radians();
+                let mut pts = Vec::new();
+                for i in 0..=40 {
+                    let t = start + sweep * (i as f32 / 40.0);
+                    pts.push(Pos2::new(c.x + r * t.cos(), c.y + r * t.sin()));
+                }
+                p.add(egui::Shape::line(pts, stroke));
+
+                // Arrow head sitting on the arc's start, pointing clockwise.
+                let tip = pt(8.0 + 6.4, 8.0 - 3.2);
+                let base_a = pt(8.0 + 3.6, 8.0 - 5.6);
+                let base_b = pt(8.0 + 6.9, 8.0 - 0.2);
+                p.add(egui::Shape::convex_polygon(
+                    vec![tip, base_a, base_b],
+                    stroke.color,
+                    Stroke::NONE,
+                ));
+            }
+            Icon::Search => {
+                p.circle_stroke(pt(7.0, 7.0), 4.0 * s, stroke);
+                line(&[(10.0, 10.0), (13.5, 13.5)]);
+            }
+            Icon::ChevronLeft => line(&[(10.0, 3.0), (5.5, 8.0), (10.0, 13.0)]),
+            Icon::ChevronRight => line(&[(6.0, 3.0), (10.5, 8.0), (6.0, 13.0)]),
+            Icon::ChevronUp => line(&[(3.0, 10.0), (8.0, 5.5), (13.0, 10.0)]),
+            Icon::ChevronDown => line(&[(3.0, 6.0), (8.0, 10.5), (13.0, 6.0)]),
+            Icon::Close => {
+                line(&[(4.0, 4.0), (12.0, 12.0)]);
+                line(&[(12.0, 4.0), (4.0, 12.0)]);
+            }
+            Icon::Plus => {
+                line(&[(8.0, 3.5), (8.0, 12.5)]);
+                line(&[(3.5, 8.0), (12.5, 8.0)]);
+            }
+        }
+    }
+}
+
+/// Paint an icon into an already-allocated rect.
+pub fn paint(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32, bg: Color32) {
+    let side = rect.width().min(rect.height());
+    let square = Rect::from_center_size(rect.center(), Vec2::splat(side));
+    // Thin strokes vanish at 16px; widen them a touch as the icon grows.
+    let width = if side <= 17.0 { 1.6 } else { 1.8 };
+    icon.paint(p, square, Stroke::new(width, color), bg);
+}
+
+/// An icon-only button: 28×28 hit area, hover fill, colour states.
+///
+/// Returns the response so callers can attach a tooltip or read `clicked()`.
+pub fn icon_button(ui: &mut egui::Ui, icon: Icon, enabled: bool, tooltip: &str) -> Response {
+    const SIDE: f32 = 28.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SIDE), Sense::click());
+    let p = theme_palette(ui);
+    let visuals = ui.style().interact(&resp);
+
+    let bg = if resp.hovered() && enabled {
+        visuals.bg_fill
+    } else {
+        p.bg_panel
+    };
+    if resp.hovered() && enabled {
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(4), visuals.bg_fill);
+    }
+
+    let color = if !enabled {
+        p.text_faint
+    } else if resp.hovered() {
+        p.text
+    } else {
+        p.text_muted
+    };
+    // 4px inset leaves an 18px drawing area inside the 28px hit box: big
+    // enough to read, small enough to keep the button airy.
+    paint(ui.painter(), icon, rect.shrink(5.0), color, bg);
+    if tooltip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tooltip)
+    }
+}
+
+/// A button with an icon followed by a label.
+pub fn icon_text_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    enabled: bool,
+    tooltip: &str,
+) -> Response {
+    let p = theme_palette(ui);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        font,
+        if enabled { p.text } else { p.text_faint },
+    );
+    let pad_x = 10.0;
+    let pad_y = 5.0;
+    let gap = 6.0;
+    let icon_side = 16.0;
+    let size = Vec2::new(
+        pad_x * 2.0 + icon_side + gap + galley.size().x,
+        galley.size().y.max(icon_side) + pad_y * 2.0,
+    );
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let visuals = ui.style().interact(&resp);
+
+    let bg = if enabled && resp.hovered() {
+        visuals.bg_fill
+    } else {
+        p.bg_panel
+    };
+    if enabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(4), visuals.bg_fill);
+    }
+
+    let color = if !enabled {
+        p.text_faint
+    } else {
+        p.text
+    };
+    let icon_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + pad_x, rect.center().y - icon_side / 2.0),
+        Vec2::splat(icon_side),
+    );
+    paint(ui.painter(), icon, icon_rect, color, bg);
+    ui.painter().galley(
+        Pos2::new(icon_rect.right() + gap, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+
+    let resp = if enabled {
+        resp
+    } else {
+        // Still return something clickable-looking, but the caller gates on
+        // `enabled`; this keeps layout identical either way.
+        resp
+    };
+    if tooltip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tooltip)
+    }
+}
+
+fn theme_palette(ui: &egui::Ui) -> &'static crate::theme::tokens::Palette {
+    if ui.visuals().dark_mode {
+        &crate::theme::tokens::Palette::DARK
+    } else {
+        &crate::theme::tokens::Palette::LIGHT
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all_icons() -> [Icon; 16] {
+        [
+            Icon::Upload,
+            Icon::FolderPlus,
+            Icon::Trash,
+            Icon::List,
+            Icon::Grid,
+            Icon::Settings,
+            Icon::Moon,
+            Icon::Sun,
+            Icon::Refresh,
+            Icon::Search,
+            Icon::ChevronLeft,
+            Icon::ChevronRight,
+            Icon::ChevronUp,
+            Icon::ChevronDown,
+            Icon::Close,
+            Icon::Plus,
+        ]
+    }
+
+    #[test]
+    fn every_icon_paints_without_panicking() {
+        // Exercises the coordinate maths for every path at several sizes; a
+        // malformed polyline or a bad rect conversion trips here rather than
+        // in the UI. A bare painter is enough and avoids running a full egui
+        // pass (which would allocate textures this test does not consume).
+        let ctx = egui::Context::default();
+        ctx.begin_pass(Default::default());
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::new("icon-test"),
+        ));
+        for icon in all_icons() {
+            for side in [8.0_f32, 16.0, 24.0, 48.0] {
+                let r = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(side));
+                icon.paint(&painter, r, Stroke::new(1.5, Color32::WHITE), Color32::BLACK);
+            }
+        }
+        // Consume pass output: a dropped TexturesDelta panics in epaint.
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn icons_are_unique_so_they_can_key_a_cache() {
+        let mut seen = std::collections::HashSet::new();
+        for icon in all_icons() {
+            assert!(seen.insert(icon), "duplicate icon variant: {icon:?}");
+        }
+        assert_eq!(seen.len(), 16);
+    }
+}
