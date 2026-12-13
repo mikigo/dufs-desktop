@@ -1128,10 +1128,10 @@ fn status_bar(app: &mut App, ui: &mut Ui) {
                 .on_hover_text(path.display().to_string());
                 if ui
                     .small_button("打开所在文件夹")
-                    .on_hover_text("在资源管理器中定位该文件")
+                    .on_hover_text("在文件管理器中定位该文件")
                     .clicked()
                 {
-                    // Pass the file itself: Explorer selects it.
+                    // Pass the file itself so the file manager can select it.
                     if let Err(e) = crate::shell::reveal_in_folder(&path) {
                         app.set_status(format!("无法打开文件夹：{e}"), true);
                     }
@@ -1706,7 +1706,9 @@ fn file_table(app: &mut App, ui: &mut Ui) {
                 // needs to detect a double-click.
                 let row_resp = row.response();
                 if row_resp.clicked() || row_resp.secondary_clicked() {
-                    clicked_row = Some((entry.path.clone(), mods.ctrl, mods.shift));
+                    // `command` is Ctrl on Windows/Linux and Cmd on macOS,
+                    // the modifier each platform uses for multi-select.
+                    clicked_row = Some((entry.path.clone(), mods.command, mods.shift));
                 }
                 if row_resp.clicked() {
                     // Second click on the same row within the double-click
@@ -1879,7 +1881,8 @@ fn file_icons(app: &mut App, ui: &mut Ui) {
                     );
 
                     if resp.clicked() || resp.secondary_clicked() {
-                        clicked_row = Some((entry.path.clone(), mods.ctrl, mods.shift));
+                        // Ctrl on Windows/Linux, Cmd on macOS.
+                        clicked_row = Some((entry.path.clone(), mods.command, mods.shift));
                     }
                     if resp.clicked() {
                         let now = std::time::Instant::now();
@@ -2213,7 +2216,7 @@ fn settings_section(ui: &mut egui::Ui, title: &str, hint: &str) {
 
 fn settings_appearance(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
     let p = theme::palette(ui.ctx());
-    settings_section(ui, "主题", "界面配色。跟随系统会随 Windows 的深浅色切换。");
+    settings_section(ui, "主题", "界面配色。跟随系统会随操作系统的深浅色切换。");
 
     let options = [("system", "跟随系统"), ("dark", "深色"), ("light", "浅色")];
     let cell_w = 96.0;
@@ -2852,7 +2855,10 @@ fn server_form_ui(ui: &mut Ui, form: &mut ServerForm) {
                     ui.end_row();
 
                     ui.label("");
-                    ui.checkbox(&mut form.save_password, "记住密码（Windows 凭据管理器）");
+                    ui.checkbox(
+                        &mut form.save_password,
+                        &format!("记住密码（{}）", crate::secrets::store_label()),
+                    );
                     ui.end_row();
 
                     ui.label("");

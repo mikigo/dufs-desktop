@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=dufs-desktop
+Name[zh_CN]=dufs-desktop
+GenericName=File Manager
+GenericName[zh_CN]=文件管理器
+Comment=Browse and manage files on dufs servers
+Comment[zh_CN]=浏览和管理 dufs 服务器上的文件
+Exec=dufs-desktop
+Icon=dufs-desktop
+Terminal=false
+Categories=Network;FileManager;Utility;
+Keywords=dufs;file;manager;sftp;http;
+StartupWMClass=dufs-desktop

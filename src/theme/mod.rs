@@ -11,14 +11,34 @@ use eframe::egui;
 /// Fonts to install, in fallback order.
 ///
 /// Latin first: Segoe UI's narrower Latin glyphs keep numbers and file
-/// extensions tight, and CJK falls through to Microsoft YaHei only where
-/// Segoe has no glyph. That ordering also makes `128 个项目` read evenly,
+/// extensions tight, and CJK falls through to the CJK faces only where the
+/// Latin face has no glyph. That ordering also makes `128 个项目` read evenly,
 /// which a CJK-first stack does not (YaHei's Latin is noticeably wider).
+///
+/// Paths are per-platform. A missing file is skipped rather than fatal, and
+/// eframe's `system_fonts` fallback covers anything these lists miss, so a
+/// distro with an unusual font layout still renders Chinese.
+#[cfg(target_os = "windows")]
 const LATIN_FONTS: &[&str] = &[
     r"C:\Windows\Fonts\segoeui.ttf",
     r"C:\Windows\Fonts\segoeuisl.ttf",
 ];
 
+#[cfg(target_os = "macos")]
+const LATIN_FONTS: &[&str] = &[
+    "/System/Library/Fonts/SFNS.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
+    "/System/Library/Fonts/Geneva.ttf",
+];
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const LATIN_FONTS: &[&str] = &[
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+];
+
+#[cfg(target_os = "windows")]
 const CJK_FONTS: &[&str] = &[
     r"C:\Windows\Fonts\msyh.ttc",
     r"C:\Windows\Fonts\msyhl.ttc",
@@ -26,22 +46,67 @@ const CJK_FONTS: &[&str] = &[
     r"C:\Windows\Fonts\Deng.ttf",
 ];
 
+#[cfg(target_os = "macos")]
+const CJK_FONTS: &[&str] = &[
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/Library/Fonts/Arial Unicode.ttf",
+];
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const CJK_FONTS: &[&str] = &[
+    // Debian/Ubuntu, Fedora, Arch, and the "noto-cjk" name used by openSUSE.
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
+    "/usr/share/fonts/truetype/arphic/uming.ttc",
+];
+
 /// Monospace companions: Consolas for Latin, then a CJK font so Chinese in a
 /// monospace context (file sizes, paths) still renders.
+#[cfg(target_os = "windows")]
 const MONO_FONTS: &[&str] = &[
     r"C:\Windows\Fonts\consola.ttf",
     r"C:\Windows\Fonts\msyh.ttc",
 ];
 
+#[cfg(target_os = "macos")]
+const MONO_FONTS: &[&str] = &[
+    "/System/Library/Fonts/SFNSMono.ttf",
+    "/System/Library/Fonts/Menlo.ttc",
+    "/System/Library/Fonts/PingFang.ttc",
+];
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const MONO_FONTS: &[&str] = &[
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+];
+
+#[cfg(target_os = "windows")]
 const EMOJI_FONTS: &[&str] = &[
     r"C:\Windows\Fonts\seguiemj.ttf",
     r"C:\Windows\Fonts\seguisym.ttf",
 ];
 
+#[cfg(target_os = "macos")]
+const EMOJI_FONTS: &[&str] = &["/System/Library/Fonts/Apple Color Emoji.ttc"];
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const EMOJI_FONTS: &[&str] = &[
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+];
+
 /// Build a [`egui::FontDefinitions`] from the font files present on disk.
 ///
-/// Missing files are skipped rather than fatal: a stripped Windows image
-/// should still start, just with less coverage.
+/// Missing files are skipped rather than fatal: a stripped system image
+/// should still start, just with less coverage — and eframe's
+/// `system_fonts` fallback picks up whatever the OS itself offers.
 pub fn load_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
 
@@ -70,13 +135,31 @@ pub fn load_fonts() -> egui::FontDefinitions {
     // Proportional: built-in Latin is replaced by Segoe UI, then CJK, then
     // emoji as the last resort.
     for path in LATIN_FONTS {
-        add(path, "latin", egui::FontFamily::Proportional, true, &mut fonts);
+        add(
+            path,
+            "latin",
+            egui::FontFamily::Proportional,
+            true,
+            &mut fonts,
+        );
     }
     for path in CJK_FONTS {
-        add(path, "cjk", egui::FontFamily::Proportional, true, &mut fonts);
+        add(
+            path,
+            "cjk",
+            egui::FontFamily::Proportional,
+            true,
+            &mut fonts,
+        );
     }
     for path in EMOJI_FONTS {
-        add(path, "emoji", egui::FontFamily::Proportional, true, &mut fonts);
+        add(
+            path,
+            "emoji",
+            egui::FontFamily::Proportional,
+            true,
+            &mut fonts,
+        );
     }
 
     // Monospace: keep the built-in monospace first (it is what egui's layout
@@ -85,7 +168,13 @@ pub fn load_fonts() -> egui::FontDefinitions {
         add(path, "mono", egui::FontFamily::Monospace, true, &mut fonts);
     }
     for path in CJK_FONTS {
-        add(path, "mono-cjk", egui::FontFamily::Monospace, true, &mut fonts);
+        add(
+            path,
+            "mono-cjk",
+            egui::FontFamily::Monospace,
+            true,
+            &mut fonts,
+        );
     }
 
     fonts
@@ -184,8 +273,8 @@ pub fn file_icon(name: &str) -> &'static str {
         "ppt" | "pptx" | "odp" => "▨",
         "txt" | "md" | "log" | "ini" | "cfg" | "conf" | "toml" | "yaml" | "yml" => "▢",
         "json" | "xml" | "html" | "htm" | "css" | "js" | "ts" | "tsx" | "jsx" => "◇",
-        "rs" | "py" | "go" | "c" | "h" | "cpp" | "hpp" | "java" | "cs" | "rb" | "php"
-        | "sh" | "bat" | "ps1" => "▹",
+        "rs" | "py" | "go" | "c" | "h" | "cpp" | "hpp" | "java" | "cs" | "rb" | "php" | "sh"
+        | "bat" | "ps1" => "▹",
         "exe" | "msi" | "dll" | "so" | "dylib" => "⚙",
         "iso" | "img" | "db" | "sqlite" | "sdb" => "▣",
         _ => "▢",
@@ -271,5 +360,27 @@ mod tests {
         let fonts = load_fonts();
         assert!(!fonts.font_data.is_empty());
         assert!(fonts.families.contains_key(&egui::FontFamily::Proportional));
+    }
+
+    #[test]
+    fn every_platform_font_list_is_non_empty() {
+        // The cfg-dependent lists must all exist; a copy/paste slip that
+        // leaves one platform with an empty list would silently lose CJK
+        // coverage there.
+        assert!(!LATIN_FONTS.is_empty());
+        assert!(!CJK_FONTS.is_empty());
+        assert!(!MONO_FONTS.is_empty());
+        assert!(!EMOJI_FONTS.is_empty());
+        for path in LATIN_FONTS
+            .iter()
+            .chain(CJK_FONTS)
+            .chain(MONO_FONTS)
+            .chain(EMOJI_FONTS)
+        {
+            assert!(
+                path.starts_with('/') || path.starts_with("C:\\"),
+                "font paths must be absolute: {path}"
+            );
+        }
     }
 }

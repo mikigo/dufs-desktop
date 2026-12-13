@@ -11,6 +11,16 @@ eframe = { version = "0.38", default-features = false, features = [
     "glow",
     "default_fonts",
     "persistence",
+    # Real system clipboard on every platform; without this "复制路径" only
+    # writes to an in-process buffer.
+    "clipboard",
+    # winit requires at least one Linux backend, and the default feature set
+    # (which would have supplied them) is turned off above.
+    "x11",
+    "wayland",
+    # Fallback fonts for scripts egui's built-in faces do not cover (CJK on
+    # Linux and macOS). Explicit faces from `theme::load_fonts` still win.
+    "system_fonts",
 ] }
 egui_extras = { version = "0.38", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -19,7 +29,7 @@ thiserror = "2"
 rfd = "0.18"
 url = "2"
 reqwest = { version = "0.12", default-features = false, features = [
-    "native-tls",
+    # See the `native-tls` / `rustls-tls` block below.
     "stream",
     "json",
     "charset",
@@ -41,6 +51,20 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_Foundation",
+] }
+
+# TLS backend, per platform:
+# - Windows: SChannel, via the system TLS API. No C toolchain needed.
+# - macOS: Security.framework, same reasoning.
+# - Linux: rustls. It avoids an OpenSSL *development* package at build time,
+#   which is the usual packaging pain point. Native roots are used so
+#   enterprise/corporate CAs keep working.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls-native-roots",
 ] }
 
 [profile.release]

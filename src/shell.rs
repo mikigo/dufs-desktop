@@ -1,12 +1,13 @@
-//! Thin wrappers over the bits of the Windows shell the UI needs.
+//! Thin wrappers over the platform's file-opening and reveal commands.
 
 use std::path::Path;
 
-/// Open a path with the system default handler, the same way Explorer's
+/// Open a path with the system default handler, the same way a file manager's
 /// "Open" does.
 ///
-/// Uses `ShellExecuteW` rather than `start` so we get a real error code back
-/// when no handler is registered (a file type with no association).
+/// On Windows this uses `ShellExecuteW` rather than `start` so we get a real
+/// error code back when no handler is registered (a file type with no
+/// association); other platforms use `open` / `xdg-open`.
 #[cfg(target_os = "windows")]
 pub fn open_path(path: &Path) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -41,7 +42,11 @@ pub fn open_path(path: &Path) -> Result<(), String> {
 
 #[cfg(not(target_os = "windows"))]
 pub fn open_path(path: &Path) -> Result<(), String> {
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
     std::process::Command::new(opener)
         .arg(path)
         .spawn()
@@ -49,11 +54,15 @@ pub fn open_path(path: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Show a file (or folder) in Explorer, selecting the file when given one.
+/// Show a file (or folder) in the system file manager, selecting the file
+/// when given one.
 ///
-/// Uses `explorer /select,` which is the same thing Explorer's "Show in
-/// folder" does; it cannot report failure, so a spawn error is all we can
-/// surface.
+/// - Windows: `explorer /select,` — the same thing Explorer's "Show in
+///   folder" does. It cannot report failure, so a spawn error is all we can
+///   surface.
+/// - macOS: `open -R <file>` reveals *and* selects the file in Finder.
+/// - Linux: `xdg-open` on the parent directory. Most file managers have no
+///   portable "reveal and select" entry point, so this opens the folder.
 #[cfg(target_os = "windows")]
 pub fn reveal_in_folder(target: &Path) -> Result<(), String> {
     let arg = if target.is_file() {
@@ -68,7 +77,25 @@ pub fn reveal_in_folder(target: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub fn reveal_in_folder(target: &Path) -> Result<(), String> {
+    if target.is_file() {
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    } else {
+        std::process::Command::new("open")
+            .arg(target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn reveal_in_folder(target: &Path) -> Result<(), String> {
     let dir = if target.is_file() {
         target.parent().unwrap_or(target)

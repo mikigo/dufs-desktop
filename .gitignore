@@ -28,3 +28,7 @@ rustc-ice-*.txt
 sample-files/
 dufs.exe
 dufs-service.bat
+.envxx/
+
+# Release packages produced by packaging/*/package.* and the CI release job.
+dist/
