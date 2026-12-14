@@ -59,21 +59,22 @@ pub enum Cmd {
         server: usize,
         paths: Vec<RemotePath>,
     },
-    Move {
+    /// Move several paths, each to its own full target. Covers both "rename"
+    /// (one pair) and "move into folder" (many pairs), and creates any missing
+    /// destination folders first.
+    MoveTo {
         server: usize,
-        from: RemotePath,
-        to: RemotePath,
-    },
-    Copy {
-        server: usize,
-        from: RemotePath,
-        to: RemotePath,
+        pairs: Vec<(RemotePath, RemotePath)>,
+        overwrite: bool,
     },
     Upload {
         server: usize,
         id: TransferId,
         local: PathBuf,
         remote: RemotePath,
+        /// Directory path segments (relative to `remote`'s parent) that must
+        /// exist before the PUT; empty for a plain file upload.
+        mkdirs: Vec<RemotePath>,
         /// When false, a target that already exists is reported back instead
         /// of overwritten (dufs's PUT replaces silently).
         overwrite: bool,
@@ -137,6 +138,19 @@ pub enum Ev {
         id: TransferId,
         local: PathBuf,
         remote: RemotePath,
+    },
+    /// A move found destinations already taken; the UI asks before overwriting.
+    MoveConflict {
+        server: usize,
+        /// The full move, so confirming can re-send it with `overwrite`.
+        pairs: Vec<(RemotePath, RemotePath)>,
+        taken: Vec<String>,
+    },
+    /// A move/rename finished; `failed` is (name, message) per item.
+    MoveDone {
+        server: usize,
+        moved: usize,
+        failed: Vec<(String, String)>,
     },
 }
 
@@ -239,6 +253,7 @@ fn dispatch_loop(
                 id,
                 local,
                 remote,
+                mkdirs,
                 overwrite,
             } => {
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -268,6 +283,13 @@ fn dispatch_loop(
                         cancel,
                         cancels,
                         |client, progress| async move {
+                            // PUT creates missing parents on dufs, but a
+                            // folder upload that lands several levels deep
+                            // should still work if that ever changes; the
+                            // explicit MKCOLs are cheap and idempotent.
+                            for dir in &mkdirs {
+                                client.ensure_dir(dir).await?;
+                            }
                             client.upload(&local, &remote, Some(progress)).await
                         },
                     )
@@ -472,33 +494,74 @@ async fn handle_simple(cmd: Cmd, ev_tx: Sender<Ev>, clients: ClientMap) {
                 result,
             });
         }
-        Cmd::Move { server, from, to } => {
-            let mut parents: Vec<RemotePath> = [from.parent(), to.parent()]
-                .into_iter()
-                .flatten()
-                .collect();
+        Cmd::MoveTo {
+            server,
+            pairs,
+            overwrite,
+        } => {
+            let Some(client) = get_client(&clients, server) else {
+                let _ = ev_tx.send(Ev::MoveDone {
+                    server,
+                    moved: 0,
+                    failed: vec![(String::new(), "未连接".into())],
+                });
+                return;
+            };
+
+            // Report a taken destination before anything is overwritten:
+            // dufs's MOVE replaces silently.
+            if !overwrite {
+                for (from, to) in &pairs {
+                    if from == to {
+                        continue;
+                    }
+                    let exists = matches!(client.exists(to, false).await, Ok(true))
+                        || matches!(client.exists(to, true).await, Ok(true));
+                    if exists {
+                        let taken = vec![to.name().unwrap_or_default().to_owned()];
+                        let _ = ev_tx.send(Ev::MoveConflict {
+                            server,
+                            pairs: pairs.clone(),
+                            taken,
+                        });
+                        return;
+                    }
+                }
+            }
+
+            let mut moved = 0usize;
+            let mut failed: Vec<(String, String)> = Vec::new();
+            for (from, to) in &pairs {
+                if from == to {
+                    continue;
+                }
+                match client.move_into(from, to).await {
+                    Ok(()) => moved += 1,
+                    Err(e) => failed.push((
+                        to.name().unwrap_or_default().to_owned(),
+                        e.to_string(),
+                    )),
+                }
+            }
+
+            // Both ends changed: the destination gained entries, the source
+            // folders lost them.
+            let mut parents: Vec<RemotePath> = Vec::new();
+            for (from, to) in &pairs {
+                parents.extend(from.parent());
+                parents.extend(to.parent());
+            }
             parents.sort();
             parents.dedup();
-            let result = match get_client(&clients, server) {
-                Some(client) => client.move_path(&from, &to).await,
-                None => Err(ApiError::Network("未连接".into())),
-            };
             let _ = ev_tx.send(Ev::Mutated {
                 server,
                 parents,
-                result,
+                result: Ok(()),
             });
-        }
-        Cmd::Copy { server, from, to } => {
-            let result = match get_client(&clients, server) {
-                Some(client) => client.copy_path(&from, &to).await,
-                None => Err(ApiError::Network("未连接".into())),
-            };
-            let parents: Vec<RemotePath> = to.parent().into_iter().collect();
-            let _ = ev_tx.send(Ev::Mutated {
+            let _ = ev_tx.send(Ev::MoveDone {
                 server,
-                parents,
-                result,
+                moved,
+                failed,
             });
         }
         Cmd::Upload { .. }

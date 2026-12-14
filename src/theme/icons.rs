@@ -37,6 +37,7 @@ pub enum Icon {
     ChevronDown,
     Close,
     Plus,
+    Move,
 }
 
 impl Icon {
@@ -172,6 +173,20 @@ impl Icon {
                 line(&[(8.0, 3.5), (8.0, 12.5)]);
                 line(&[(3.5, 8.0), (12.5, 8.0)]);
             }
+            Icon::Move => {
+                // Two folders with an arrow between them: "move to".
+                line(&[
+                    (1.6, 12.4),
+                    (1.6, 5.4),
+                    (5.2, 5.4),
+                    (6.0, 6.6),
+                    (9.6, 6.6),
+                    (9.6, 12.4),
+                    (1.6, 12.4),
+                ]);
+                line(&[(10.4, 9.5), (14.4, 9.5)]);
+                line(&[(12.4, 7.5), (14.4, 9.5), (12.4, 11.5)]);
+            }
         }
     }
 }
@@ -299,7 +314,7 @@ fn theme_palette(ui: &egui::Ui) -> &'static crate::theme::tokens::Palette {
 mod tests {
     use super::*;
 
-    fn all_icons() -> [Icon; 16] {
+    fn all_icons() -> [Icon; 17] {
         [
             Icon::Upload,
             Icon::FolderPlus,
@@ -317,6 +332,7 @@ mod tests {
             Icon::ChevronDown,
             Icon::Close,
             Icon::Plus,
+            Icon::Move,
         ]
     }
 
@@ -349,6 +365,6 @@ mod tests {
         for icon in all_icons() {
             assert!(seen.insert(icon), "duplicate icon variant: {icon:?}");
         }
-        assert_eq!(seen.len(), 16);
+        assert_eq!(seen.len(), 17);
     }
 }

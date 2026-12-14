@@ -100,6 +100,25 @@ pub enum ViewMode {
     Icons,
 }
 
+impl ViewMode {
+    /// Serialised form used by `UiConfig::view`.
+    pub fn as_config(self) -> &'static str {
+        match self {
+            ViewMode::List => "list",
+            ViewMode::Icons => "icons",
+        }
+    }
+
+    /// Inverse of [`Self::as_config`]; unknown values fall back to the list.
+    pub fn from_config(value: &str) -> Self {
+        if value == "icons" {
+            ViewMode::Icons
+        } else {
+            ViewMode::List
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferKind {
     Upload,
@@ -144,16 +163,24 @@ pub enum Dialogs {
     ConfirmDelete {
         paths: Vec<RemotePath>,
     },
-    ConfirmOverwrite {
-        from: RemotePath,
-        to: RemotePath,
-        copy: bool,
+    /// Move or rename the selected items. `path` is the text being edited;
+    /// the prefix shown before it is the current directory.
+    Move {
+        sources: Vec<RemotePath>,
+        name: String,
+        cwd: RemotePath,
+        overwrite: bool,
     },
     /// An upload's remote target already exists.
     ConfirmUploadOverwrite {
         id: TransferId,
         local: PathBuf,
         remote: RemotePath,
+    },
+    /// A move found taken destinations; confirming re-sends with overwrite.
+    ConfirmMoveOverwrite {
+        pairs: Vec<(RemotePath, RemotePath)>,
+        taken: Vec<String>,
     },
 }
 
@@ -178,6 +205,15 @@ impl App {
         let theme_name = config.ui.theme.clone();
         theme::apply_theme(&cc.egui_ctx, &theme_name);
 
+        // View mode and sidebar width survive a restart. A width of 0 means
+        // the config predates the field (or was never saved).
+        let view_mode = ViewMode::from_config(&config.ui.view);
+        let sidebar_width = if config.ui.sidebar_width > 0.0 {
+            config.ui.sidebar_width
+        } else {
+            240.0
+        };
+
         let servers = config
             .servers
             .iter()
@@ -191,7 +227,8 @@ impl App {
             servers,
             active: 0,
             ui: UiState {
-                sidebar_width: 240.0,
+                sidebar_width,
+                view_mode,
                 theme: theme_name,
                 ..Default::default()
             },
@@ -358,21 +395,64 @@ impl App {
         });
     }
 
+    /// Upload a local file or an entire local folder tree.
+    ///
+    /// Folders recurse: every file below it is uploaded to the same relative
+    /// path under the current directory, and the intermediate remote folders
+    /// are created first.
     fn start_upload(&mut self, local: PathBuf) {
-        let Some(server) = self.active_state() else {
+        let cwd = match self.active_state() {
+            Some(server) => server.cwd.clone(),
+            None => return,
+        };
+        if !local.is_dir() {
+            let Some(name) = local.file_name().and_then(|n| n.to_str()) else {
+                return;
+            };
+            let remote = cwd.join(name);
+            self.start_upload_into(local, remote, Vec::new());
+            return;
+        }
+
+        let Some(folder) = local.file_name().and_then(|n| n.to_str()) else {
             return;
         };
-        let Some(name) = local.file_name().and_then(|n| n.to_str()) else {
+        let root_remote = cwd.join(folder);
+        let mut files: Vec<(PathBuf, Vec<String>)> = Vec::new();
+        collect_files(&local, &mut files, &mut Vec::new());
+        if files.is_empty() {
+            self.set_status(format!("文件夹 {folder} 中没有可上传的文件"), false);
+            return;
+        }
+        let total = files.len();
+        for (path, rel_dirs) in files {
+            let mut remote = root_remote.clone();
+            // Every ancestor folder of this file, from the new root down.
+            let mut mkdirs = vec![root_remote.clone()];
+            for dir in &rel_dirs {
+                remote = remote.join(dir);
+                mkdirs.push(remote.clone());
+            }
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                remote = remote.join(name);
+            }
+            self.start_upload_into(path, remote, mkdirs);
+        }
+        self.set_status(format!("已加入上传队列：{total} 个文件"), false);
+    }
+
+    /// Send one file upload, creating any remote parent folders it needs.
+    fn start_upload_into(&mut self, local: PathBuf, remote: RemotePath, mkdirs: Vec<RemotePath>) {
+        let Some(name) = remote.name().map(str::to_owned) else {
             return;
         };
-        let remote = server.cwd.join(name);
         let id = self.next_transfer_id;
         self.next_transfer_id += 1;
         self.transfers.push(Transfer {
             id,
             server: self.active,
             kind: TransferKind::Upload,
-            name: name.to_owned(),
+            name,
             done: 0,
             total: local.metadata().ok().map(|m| m.len()),
             state: TransferState::Running,
@@ -384,6 +464,7 @@ impl App {
             id,
             local,
             remote,
+            mkdirs,
             overwrite: false,
         });
     }
@@ -395,13 +476,65 @@ impl App {
             id,
             local,
             remote,
+            mkdirs: Vec::new(),
             overwrite: true,
+        });
+    }
+
+    /// Open the move dialog for the current selection.
+    fn open_move_dialog(&mut self) {
+        let Some(server) = self.servers.get(self.active) else {
+            return;
+        };
+        if server.selection.is_empty() {
+            return;
+        }
+        // Selection is a HashSet; walking `entries` keeps a stable order.
+        let mut sources: Vec<RemotePath> = server
+            .entries
+            .iter()
+            .filter(|e| server.selection.contains(&e.path))
+            .map(|e| e.path.clone())
+            .collect();
+        if sources.is_empty() {
+            sources = server.selection.iter().cloned().collect();
+        }
+        let name = sources
+            .first()
+            .and_then(|p| p.name())
+            .unwrap_or_default()
+            .to_owned();
+        let cwd = server.cwd.clone();
+        self.dialogs = Dialogs::Move {
+            sources,
+            name,
+            cwd,
+            overwrite: false,
+        };
+    }
+
+    /// Send the move dialog's result.
+    ///
+    /// Each source gets a full destination path: moving several items into a
+    /// folder keeps their names, while a single item may be renamed by typing
+    /// a different last segment.
+    fn submit_move(&mut self, sources: Vec<RemotePath>, target: RemotePath, overwrite: bool) {
+        let pairs = plan_move(&sources, &target);
+        if pairs.is_empty() || pairs.iter().all(|(from, to)| from == to) {
+            return;
+        }
+        self.worker.send(Cmd::MoveTo {
+            server: self.active,
+            pairs,
+            overwrite,
         });
     }
 
     fn save_config(&mut self) {
         self.config.ui = UiConfig {
             theme: self.ui.theme.clone(),
+            view: self.ui.view_mode.as_config().into(),
+            sidebar_width: self.ui.sidebar_width,
         };
         if let Err(e) = self.config.save() {
             self.ui.status = Some((format!("保存配置失败：{e}"), true));
@@ -592,6 +725,42 @@ impl App {
                     self.dialogs = Dialogs::ConfirmUploadOverwrite { id, local, remote };
                     let _ = server;
                 }
+                Ev::MoveConflict {
+                    server,
+                    pairs,
+                    taken,
+                } => {
+                    let _ = server;
+                    self.dialogs = Dialogs::ConfirmMoveOverwrite { pairs, taken };
+                }
+                Ev::MoveDone {
+                    server,
+                    moved,
+                    failed,
+                } => {
+                    let _ = server;
+                    if failed.is_empty() {
+                        self.set_status(format!("已移动 {moved} 项"), false);
+                    } else {
+                        let first = &failed[0];
+                        let detail = if first.0.is_empty() {
+                            first.1.clone()
+                        } else {
+                            format!("{}：{}", first.0, first.1)
+                        };
+                        let more = if failed.len() > 1 {
+                            format!("（共 {} 项失败）", failed.len())
+                        } else {
+                            String::new()
+                        };
+                        let done = if moved > 0 {
+                            format!("已移动 {moved} 项；")
+                        } else {
+                            String::new()
+                        };
+                        self.set_status(format!("{done}{detail}{more}"), true);
+                    }
+                }
             }
         }
         ctx.request_repaint();
@@ -745,6 +914,27 @@ fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
     if ui.ctx().memory(|m| m.focused().is_some()) {
         return;
     }
+    // `command` is Ctrl on Windows/Linux and Cmd on macOS.
+    if input.modifiers.command && input.key_pressed(Key::A)
+        && let Some(state) = app.servers.get_mut(app.active)
+    {
+        state.selection = state.entries.iter().map(|e| e.path.clone()).collect();
+        state.anchor = state.entries.first().map(|e| e.path.clone());
+    }
+    if input.key_pressed(Key::Delete)
+        && app
+            .servers
+            .get(app.active)
+            .is_some_and(|s| !s.selection.is_empty())
+    {
+        app.dialogs = Dialogs::ConfirmDelete {
+            paths: app
+                .servers
+                .get(app.active)
+                .map(|s| s.selection.iter().cloned().collect())
+                .unwrap_or_default(),
+        };
+    }
     if input.key_pressed(Key::F5) {
         app.refresh_current();
     }
@@ -757,7 +947,10 @@ fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
             app.navigate(parent, true);
         }
     }
-    if input.key_pressed(Key::F2)
+    // Shift+F2 moves/renames by path; plain F2 stays the quick rename.
+    if input.modifiers.shift && input.key_pressed(Key::F2) {
+        app.open_move_dialog();
+    } else if input.key_pressed(Key::F2)
         && let Some(server) = app.servers.get(app.active)
         && let Some(entry) = server.selected_entries().first().cloned()
     {
@@ -1456,7 +1649,8 @@ fn file_panel(app: &mut App, ui: &mut Ui) {
             server.user.is_some() && !server.allow_upload,
         )
     };
-    let _ = has_selection;
+    // Moving needs write access, not delete: dufs gates MOVE behind upload.
+    let move_enabled = upload_enabled && has_selection;
 
     ui.horizontal(|ui| {
         use crate::theme::icons::{icon_text_button, Icon};
@@ -1480,6 +1674,9 @@ fn file_panel(app: &mut App, ui: &mut Ui) {
                     .map(|s| s.selection.iter().cloned().collect())
                     .unwrap_or_default(),
             };
+        }
+        if icon_text_button(ui, Icon::Move, "移动", move_enabled, "移动或重命名选中项").clicked() {
+            app.open_move_dialog();
         }
         if is_readonly {
             ui.label(RichText::new("只读").weak());
@@ -1566,31 +1763,50 @@ fn handle_drop(app: &mut App, ui: &mut Ui) {
             .collect()
     });
     if !dropped.is_empty() {
+        // `start_upload` handles both files and folders, so a dropped tree
+        // keeps its structure instead of collapsing to one level.
         for path in dropped {
-            if path.is_dir() {
-                // Recursive folder upload is a later milestone; upload its
-                // files flat so a drop still does something useful.
-                if let Ok(read) = std::fs::read_dir(&path) {
-                    for entry in read.flatten() {
-                        if entry.path().is_file() {
-                            app.start_upload(entry.path());
-                        }
-                    }
-                }
-            } else {
-                app.start_upload(path);
+            app.start_upload(path);
+        }
+    }
+}
+
+/// Walk a local directory tree, collecting files with their directory chain
+/// relative to the walked root.
+///
+/// Symlinked directories are skipped: following them can loop forever, and a
+/// link to a parent would upload the tree repeatedly.
+fn collect_files(dir: &Path, files: &mut Vec<(PathBuf, Vec<String>)>, rel: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                rel.push(name.to_owned());
+                collect_files(&path, files, rel);
+                rel.pop();
             }
+        } else if ft.is_file() {
+            files.push((path, rel.clone()));
         }
     }
 }
 
 fn file_table(app: &mut App, ui: &mut Ui) {
-    let (can_delete, mut sort, entries, selection) = {
+    let (can_delete, can_move, mut sort, entries, selection) = {
         let Some(server) = app.servers.get(app.active) else {
             return;
         };
         (
             server.allow_delete,
+            server.allow_upload,
             server.sort,
             server.entries.clone(),
             server.selection.clone(),
@@ -1605,6 +1821,7 @@ fn file_table(app: &mut App, ui: &mut Ui) {
     let mut download: Option<Entry> = None;
     let mut rename: Option<(RemotePath, String)> = None;
     let mut delete_selected = false;
+    let mut move_selection = false;
     let mut copy_path: Option<RemotePath> = None;
 
     // Read once: `ui` is mutably borrowed by the table below, so the modifier
@@ -1749,6 +1966,14 @@ fn file_table(app: &mut App, ui: &mut Ui) {
                         delete_selected = true;
                         ui.close();
                     }
+                    if ui
+                        .add_enabled(can_move, egui::Button::new("移动 / 重命名"))
+                        .clicked()
+                    {
+                        // Act on the whole selection, like a file manager.
+                        move_selection = true;
+                        ui.close();
+                    }
                     ui.separator();
                     if ui.button("复制路径").clicked() {
                         copy_path = Some(entry.path.clone());
@@ -1792,6 +2017,9 @@ fn file_table(app: &mut App, ui: &mut Ui) {
         ui.ctx().copy_text(path.to_string());
         app.set_status(format!("已复制路径 {path}"), false);
     }
+    if move_selection {
+        app.open_move_dialog();
+    }
 }
 
 /// Icon (thumbnail) view: a wrapped grid of large icons with the name below.
@@ -1799,12 +2027,13 @@ fn file_table(app: &mut App, ui: &mut Ui) {
 /// Shares the selection / double-click / context-menu behaviour of the list
 /// view; only the layout differs.
 fn file_icons(app: &mut App, ui: &mut Ui) {
-    let (can_delete, entries, selection) = {
+    let (can_delete, can_move, entries, selection) = {
         let Some(server) = app.servers.get(app.active) else {
             return;
         };
         (
             server.allow_delete,
+            server.allow_upload,
             server.entries.clone(),
             server.selection.clone(),
         )
@@ -1815,6 +2044,7 @@ fn file_icons(app: &mut App, ui: &mut Ui) {
     let mut download: Option<Entry> = None;
     let mut rename: Option<(RemotePath, String)> = None;
     let mut delete_selected = false;
+    let mut move_selection = false;
     let mut copy_path: Option<RemotePath> = None;
     let mods = ui.input(|i| i.modifiers);
     let mut last_click = app.ui.last_click.take();
@@ -1919,6 +2149,13 @@ fn file_icons(app: &mut App, ui: &mut Ui) {
                             delete_selected = true;
                             ui.close();
                         }
+                        if ui
+                            .add_enabled(can_move, egui::Button::new("移动 / 重命名"))
+                            .clicked()
+                        {
+                            move_selection = true;
+                            ui.close();
+                        }
                         ui.separator();
                         if ui.button("复制路径").clicked() {
                             copy_path = Some(entry.path.clone());
@@ -1957,6 +2194,38 @@ fn file_icons(app: &mut App, ui: &mut Ui) {
         ui.ctx().copy_text(path.to_string());
         app.set_status(format!("已复制路径 {path}"), false);
     }
+    if move_selection {
+        app.open_move_dialog();
+    }
+}
+
+/// Resolve what the user typed in the move dialog.
+///
+/// A leading `/` means "from the server root"; anything else is relative to
+/// the directory being browsed.
+fn resolve_move_target(cwd: &RemotePath, typed: &str) -> RemotePath {
+    let typed = typed.trim();
+    match typed.strip_prefix('/') {
+        Some(abs) => RemotePath::parse(abs),
+        None => cwd.join(typed),
+    }
+}
+
+/// Pair each source with its final destination.
+///
+/// One item moves *to* the typed path (so typing a different last segment is
+/// a rename). Several items move *into* it, keeping their names.
+fn plan_move(sources: &[RemotePath], target: &RemotePath) -> Vec<(RemotePath, RemotePath)> {
+    if sources.len() == 1 {
+        return vec![(sources[0].clone(), target.clone())];
+    }
+    sources
+        .iter()
+        .filter_map(|src| {
+            src.name()
+                .map(|name| (src.clone(), target.join(name)))
+        })
+        .collect()
 }
 
 fn open_entry(app: &mut App, entry: &Entry) {
@@ -2654,6 +2923,82 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
                 app.dialogs = Dialogs::NewFolder(name_buf);
             }
         }
+        Dialogs::Move {
+            sources,
+            name,
+            cwd,
+            overwrite,
+        } => {
+            let sources = sources.clone();
+            let cwd = cwd.clone();
+            let mut name_buf = name.clone();
+            let mut overwrite_buf = *overwrite;
+            let mut submit = false;
+            let mut cancel = false;
+            egui::Modal::new(egui::Id::unique("move")).show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.heading("移动 / 重命名");
+                if sources.len() == 1 {
+                    ui.label(format!(
+                        "输入「{}」的新路径。以 / 开头表示从根目录算起。",
+                        name
+                    ));
+                } else {
+                    ui.label(format!(
+                        "输入目标文件夹，{} 个项目将移动到该文件夹下。",
+                        sources.len()
+                    ));
+                }
+                ui.label(RichText::new(format!("当前目录：{cwd}")).small().weak());
+                let resp = ui.add(
+                    TextEdit::singleline(&mut name_buf)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(if sources.len() == 1 {
+                            "新名称或 /绝对/路径"
+                        } else {
+                            "目标文件夹名称或 /绝对/路径"
+                        }),
+                );
+                resp.request_focus();
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    submit = true;
+                }
+                ui.checkbox(&mut overwrite_buf, "目标已存在时覆盖");
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("移动").clicked() {
+                            submit = true;
+                        }
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+            if submit {
+                let trimmed = name_buf.trim();
+                if !trimmed.is_empty() {
+                    app.submit_move(sources, resolve_move_target(&cwd, trimmed), overwrite_buf);
+                    app.dialogs = Dialogs::None;
+                } else {
+                    app.dialogs = Dialogs::Move {
+                        sources,
+                        name: name_buf,
+                        cwd,
+                        overwrite: overwrite_buf,
+                    };
+                }
+            } else if cancel {
+                app.dialogs = Dialogs::None;
+            } else {
+                app.dialogs = Dialogs::Move {
+                    sources,
+                    name: name_buf,
+                    cwd,
+                    overwrite: overwrite_buf,
+                };
+            }
+        }
         Dialogs::Rename { path, name } => {
             let mut name_buf = name.clone();
             let path = path.clone();
@@ -2690,17 +3035,17 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
                     .servers
                     .get(app.active)
                     .is_some_and(|s| s.entries.iter().any(|e| e.path == to));
+                let pairs = vec![(path, to)];
                 if taken {
-                    app.dialogs = Dialogs::ConfirmOverwrite {
-                        from: path,
-                        to,
-                        copy: false,
+                    app.dialogs = Dialogs::ConfirmMoveOverwrite {
+                        pairs,
+                        taken: vec![name_buf.trim().to_owned()],
                     };
                 } else {
-                    app.worker.send(Cmd::Move {
+                    app.worker.send(Cmd::MoveTo {
                         server: app.active,
-                        from: path,
-                        to,
+                        pairs,
+                        overwrite: false,
                     });
                     app.dialogs = Dialogs::None;
                 }
@@ -2750,15 +3095,20 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
                 app.dialogs = Dialogs::None;
             }
         }
-        Dialogs::ConfirmOverwrite { from, to, copy } => {
-            let from = from.clone();
-            let to = to.clone();
-            let copy = *copy;
+        Dialogs::ConfirmMoveOverwrite { pairs, taken } => {
+            let pairs = pairs.clone();
+            let taken = taken.clone();
             let mut yes = false;
             let mut no = false;
-            egui::Modal::new(egui::Id::unique("confirm-overwrite")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("confirm-move-overwrite")).show(ctx, |ui| {
+                ui.set_width(400.0);
                 ui.heading("目标已存在");
-                ui.label(format!("{to} 已存在，要覆盖吗？"));
+                ui.label(format!("{} 个同名项目已存在，要覆盖吗？", taken.len()));
+                for name in taken.iter().take(10) {
+                    ui.label(RichText::new(format!("  {name}")).monospace());
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new("覆盖后原有内容会被替换。").weak());
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("覆盖").clicked() {
@@ -2771,20 +3121,11 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
                 });
             });
             if yes {
-                let cmd = if copy {
-                    Cmd::Copy {
-                        server: app.active,
-                        from,
-                        to,
-                    }
-                } else {
-                    Cmd::Move {
-                        server: app.active,
-                        from,
-                        to,
-                    }
-                };
-                app.worker.send(cmd);
+                app.worker.send(Cmd::MoveTo {
+                    server: app.active,
+                    pairs,
+                    overwrite: true,
+                });
                 app.dialogs = Dialogs::None;
             } else if no {
                 app.dialogs = Dialogs::None;
@@ -3002,5 +3343,44 @@ mod tests {
         assert!(server_label("nas", ConnStatus::Ready).starts_with("●"));
         assert!(server_label("nas", ConnStatus::Failed).starts_with("○"));
         assert!(server_label("nas", ConnStatus::Connecting).starts_with("◐"));
+    }
+
+    #[test]
+    fn move_target_resolves_absolute_and_relative() {
+        let cwd = RemotePath::parse("/media/movies");
+        // Relative names join the browsed directory.
+        assert_eq!(
+            resolve_move_target(&cwd, "new name").to_string(),
+            "/media/movies/new name"
+        );
+        // A leading slash is absolute, from the server root.
+        assert_eq!(
+            resolve_move_target(&cwd, "/archive/2026").to_string(),
+            "/archive/2026"
+        );
+        // Whitespace is trimmed, and `..` segments are dropped by RemotePath.
+        assert_eq!(resolve_move_target(&cwd, "  ../x  ").to_string(), "/media/movies/x");
+    }
+
+    #[test]
+    fn plan_move_renames_one_and_reparents_many() {
+        let root = RemotePath::root();
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        // Single item: the typed path is the full new path (rename here).
+        assert_eq!(
+            plan_move(&[a.clone()], &root.join("renamed.txt")),
+            vec![(a.clone(), root.join("renamed.txt"))]
+        );
+        // Several items: each keeps its name under the target folder.
+        let target = root.join("archive");
+        let pairs = plan_move(&[a.clone(), b.clone()], &target);
+        assert_eq!(
+            pairs,
+            vec![
+                (a, target.join("a.txt")),
+                (b, target.join("b.txt")),
+            ]
+        );
     }
 }

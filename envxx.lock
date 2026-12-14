@@ -1,0 +1,10 @@
+schema = 1
+generated_by = "envxx 2.4.1"
+
+[runtimes.rust]
+version = "1.100.1"
+
+[packages.rust]
+manager = "cargo"
+file = "Cargo.lock"
+sha256 = "14d518248b8e10b268cd40b65db587749086ad5e6e5a0efd42a01ee2b2896121"

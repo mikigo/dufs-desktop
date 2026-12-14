@@ -1,5 +1,11 @@
 //! dufs-desktop: a desktop file manager for dufs servers.
 
+// Build a GUI-subsystem binary on Windows. Without this, rustc links a
+// console-subsystem PE, so double-clicking the exe flashes a cmd window
+// before the app window appears. `not(test)` keeps the test harness on the
+// console subsystem so `cargo test` output stays visible.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod api;
 mod app;
 mod config;
@@ -21,6 +27,8 @@ impl eframe::App for app::App {
         if self.config_dirty {
             self.config.ui = config::UiConfig {
                 theme: self.ui.theme.clone(),
+                view: self.ui.view_mode.as_config().into(),
+                sidebar_width: self.ui.sidebar_width,
             };
             let _ = self.config.save();
         }

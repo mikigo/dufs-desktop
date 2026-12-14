@@ -243,6 +243,20 @@ impl Client {
         Ok(())
     }
 
+    /// Create `path` unless it already exists.
+    ///
+    /// WebDAV answers MKCOL on an existing collection with 405 (Method Not
+    /// Allowed) or 409 (Conflict); dufs follows the same convention. Both mean
+    /// "the directory is there", which is what a caller creating parents for
+    /// an upload wants.
+    pub async fn ensure_dir(&self, path: &RemotePath) -> Result<(), ApiError> {
+        match self.create_dir(path).await {
+            Ok(()) => Ok(()),
+            Err(ApiError::Status(405 | 409, _)) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Upload a local file to an exact remote path, streaming from disk.
     pub async fn upload(
         &self,
@@ -356,8 +370,16 @@ impl Client {
         self.destination_method("MOVE", from, to).await
     }
 
-    pub async fn copy_path(&self, from: &RemotePath, to: &RemotePath) -> Result<(), ApiError> {
-        self.destination_method("COPY", from, to).await
+    /// Move `path` to `to`, creating missing parent folders first.
+    ///
+    /// MOVE does not create its destination's parents the way PUT does, so a
+    /// move into a folder that does not exist yet would otherwise fail with
+    /// a bare 409. Creating them is cheap and idempotent.
+    pub async fn move_into(&self, from: &RemotePath, to: &RemotePath) -> Result<(), ApiError> {
+        if let Some(parent) = to.parent() {
+            self.ensure_dir(&parent).await?;
+        }
+        self.move_path(from, to).await
     }
 
     async fn destination_method(
@@ -528,5 +550,51 @@ mod tests {
         let l: Listing = serde_json::from_str(json).unwrap();
         assert!(!l.dir_exists);
         assert!(l.paths.is_empty());
+    }
+
+    // Live-server tests. They exercise the dufs behaviours the client relies
+    // on (COPY is file-only, MKCOL on an existing dir is 405, PUT creates
+    // parents) against a running server. Set DUFS_TEST_URL to enable them;
+    // without it they are skipped so `cargo test` stays hermetic.
+    //
+    //   cargo run -- dufs.exe .\sample-files -A    # then
+    //   DUFS_TEST_URL=http://127.0.0.1:5199 cargo test --release -- --ignored
+    fn live_client() -> Option<Client> {
+        let base = std::env::var("DUFS_TEST_URL").ok()?;
+        Some(Client::new(base, None, false, false).unwrap())
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a live dufs server (DUFS_TEST_URL)"]
+    async fn ensure_dir_tolerates_an_existing_directory() {
+        let Some(client) = live_client() else {
+            return;
+        };
+        let dir = RemotePath::root().join("ensure-dir-test");
+        client.ensure_dir(&dir).await.unwrap();
+        // Second call on the same path must not surface dufs's 405.
+        client.ensure_dir(&dir).await.unwrap();
+        client.delete(&dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a live dufs server (DUFS_TEST_URL)"]
+    async fn move_into_creates_missing_parents() {
+        let Some(client) = live_client() else {
+            return;
+        };
+        let root = RemotePath::root();
+        let from = root.join("move-src.txt");
+        // Two levels that do not exist yet; MOVE alone would answer 409.
+        let to = root.join("move-dst").join("deep").join("moved.txt");
+        let tmp = std::env::temp_dir().join(format!("dufs-mv-{}.txt", std::process::id()));
+        std::fs::write(&tmp, "x").unwrap();
+        client.upload(&tmp, &from, None).await.unwrap();
+        let _ = std::fs::remove_file(&tmp);
+
+        client.move_into(&from, &to).await.expect("move into new dirs");
+        assert!(client.exists(&to, false).await.unwrap());
+        assert!(!client.exists(&from, false).await.unwrap());
+        client.delete(&root.join("move-dst")).await.unwrap();
     }
 }

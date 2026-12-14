@@ -59,10 +59,20 @@ pub struct UiConfig {
     /// `dark`, `light` or `system`.
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Right-hand pane: `list` or `icons`.
+    #[serde(default = "default_view")]
+    pub view: String,
+    /// Folder-tree width in points; 0 means "use the built-in default".
+    #[serde(default)]
+    pub sidebar_width: f32,
 }
 
 fn default_theme() -> String {
     "system".into()
+}
+
+fn default_view() -> String {
+    "list".into()
 }
 
 /// Default staging directory for opened files: `~/.dufs-desktop`.
@@ -76,6 +86,8 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: default_theme(),
+            view: default_view(),
+            sidebar_width: 0.0,
         }
     }
 }
@@ -329,10 +341,37 @@ mod tests {
 
     #[test]
     fn missing_fields_use_defaults() {
-        let cfg: Config = serde_json::from_str(r#"{"servers":[{"name":"a","base_url":"http://x"}]}"#)
-            .unwrap();
+        let cfg: Config =
+            serde_json::from_str(r#"{"servers":[{"name":"a","base_url":"http://x"}]}"#).unwrap();
         assert_eq!(cfg.ui.theme, "system");
         assert_eq!(cfg.servers[0].path_prefix, "");
         assert!(!cfg.servers[0].use_proxy);
+    }
+
+    #[test]
+    fn ui_view_and_sidebar_survive_a_roundtrip() {
+        let cfg = Config {
+            servers: Vec::new(),
+            ui: UiConfig {
+                theme: "dark".into(),
+                view: "icons".into(),
+                sidebar_width: 312.5,
+            },
+            temp_dir: String::new(),
+        };
+        let text = serde_json::to_string(&cfg).unwrap();
+        let back: Config = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.ui.view, "icons");
+        assert_eq!(back.ui.sidebar_width, 312.5);
+    }
+
+    #[test]
+    fn ui_defaults_fill_in_for_older_configs() {
+        // A config written before `view`/`sidebar_width` existed must still
+        // load, with the list view and the built-in sidebar width.
+        let cfg: Config = serde_json::from_str(r#"{"ui":{"theme":"light"}}"#).unwrap();
+        assert_eq!(cfg.ui.theme, "light");
+        assert_eq!(cfg.ui.view, "list");
+        assert_eq!(cfg.ui.sidebar_width, 0.0);
     }
 }
