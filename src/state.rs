@@ -197,13 +197,6 @@ impl ServerState {
         });
     }
 
-    pub fn selected_entries(&self) -> Vec<&Entry> {
-        self.entries
-            .iter()
-            .filter(|e| self.selection.contains(&e.path))
-            .collect()
-    }
-
     /// Navigate, pushing onto the history stack unless this is a back/forward
     /// move (`push == false`).
     pub fn navigate(&mut self, path: RemotePath, push: bool) {

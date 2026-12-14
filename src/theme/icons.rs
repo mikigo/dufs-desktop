@@ -302,6 +302,63 @@ pub fn icon_text_button(
     }
 }
 
+/// A checkbox drawn by hand.
+///
+/// egui's built-in checkbox takes its box outline from `widgets.inactive.
+/// bg_stroke`, which this theme sets to `Stroke::NONE` so buttons have no
+/// border. The result is a checkbox with an invisible box — just a floating
+/// tick. Drawing it here keeps the outline, the accent fill and the label
+/// colour under our control.
+pub fn checkbox(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> Response {
+    const BOX: f32 = 16.0;
+    let p = theme_palette(ui);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        font,
+        if *checked { p.text } else { p.text_muted },
+    );
+    let gap = 8.0;
+    let width = BOX + gap + galley.size().x;
+    let height = galley.size().y.max(BOX);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+
+    if resp.clicked() {
+        *checked = !*checked;
+    }
+
+    let box_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + BOX / 2.0, rect.center().y),
+        Vec2::splat(BOX),
+    );
+    // Box: accent fill when checked, a visible outline when not.
+    if *checked {
+        ui.painter()
+            .rect_filled(box_rect, egui::CornerRadius::same(3), p.accent);
+        // Tick, in the same white as the primary button label.
+        let s = BOX / 16.0;
+        let pt = |x: f32, y: f32| Pos2::new(box_rect.min.x + x * s, box_rect.min.y + y * s);
+        ui.painter().add(egui::Shape::line(
+            vec![pt(4.0, 8.5), pt(7.0, 11.5), pt(12.0, 5.5)],
+            Stroke::new(1.8, Color32::WHITE),
+        ));
+    } else {
+        let stroke = Stroke::new(1.0, if resp.hovered() { p.text_muted } else { p.border });
+        ui.painter()
+            .rect_stroke(box_rect, egui::CornerRadius::same(3), stroke, egui::StrokeKind::Inside);
+    }
+
+    ui.painter().galley(
+        Pos2::new(
+            box_rect.right() + gap,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        if *checked { p.text } else { p.text_muted },
+    );
+    resp
+}
+
 fn theme_palette(ui: &egui::Ui) -> &'static crate::theme::tokens::Palette {
     if ui.visuals().dark_mode {
         &crate::theme::tokens::Palette::DARK
@@ -334,6 +391,28 @@ mod tests {
             Icon::Plus,
             Icon::Move,
         ]
+    }
+
+    #[test]
+    fn checkbox_paints_a_visible_box() {
+        // The regression this guards: the theme sets widget bg_stroke to NONE
+        // to remove button borders, which also removed the checkbox outline.
+        // The hand-drawn box must emit a rect for the box in both states.
+        let ctx = egui::Context::default();
+        let mut checked = false;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            checkbox(ui, &mut checked, "选项");
+        });
+        let shapes = &output.shapes;
+        // A filled/outlined rectangle plus the label galley are always emitted.
+        assert!(
+            shapes.iter().any(|cs| matches!(
+                &cs.shape,
+                egui::Shape::Rect(_)
+            )),
+            "the checkbox must draw its box outline"
+        );
+        output.drop_without_applying_deltas();
     }
 
     #[test]

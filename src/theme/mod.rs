@@ -224,6 +224,9 @@ pub fn install_style(ctx: &egui::Context) {
         s.button_padding = egui::vec2(tokens::space::SM, tokens::space::XS);
         s.interact_size.y = 26.0;
         s.menu_margin = egui::Margin::same(6);
+        // Dialogs and popups: the same padding as the settings window so a
+        // modal and a settings pane do not look like two different apps.
+        s.window_margin = egui::Margin::same(tokens::space::LG as i8);
         s.indent = tokens::metric::TREE_INDENT;
         s.scroll = egui::style::ScrollStyle::solid();
 

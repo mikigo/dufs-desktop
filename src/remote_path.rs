@@ -80,14 +80,6 @@ impl RemotePath {
         p
     }
 
-    /// Path to a sibling: replace the last segment.
-    pub fn with_name(&self, name: &str) -> Self {
-        let mut p = self.clone();
-        p.segments.pop();
-        p.push_segment(name);
-        p
-    }
-
     /// Encoded URL path, always with a trailing slash so dufs treats it as a
     /// directory. `/` at the root.
     pub fn to_url_path(&self) -> String {

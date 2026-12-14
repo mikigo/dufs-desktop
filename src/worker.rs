@@ -509,14 +509,15 @@ async fn handle_simple(cmd: Cmd, ev_tx: Sender<Ev>, clients: ClientMap) {
             };
 
             // Report a taken destination before anything is overwritten:
-            // dufs's MOVE replaces silently.
+            // dufs's MOVE replaces silently. A destination that is an existing
+            // *directory* is not a collision (moving into a folder is normal);
+            // only an existing file at the target path is.
             if !overwrite {
                 for (from, to) in &pairs {
                     if from == to {
                         continue;
                     }
-                    let exists = matches!(client.exists(to, false).await, Ok(true))
-                        || matches!(client.exists(to, true).await, Ok(true));
+                    let exists = matches!(client.exists(to, false).await, Ok(true));
                     if exists {
                         let taken = vec![to.name().unwrap_or_default().to_owned()];
                         let _ = ev_tx.send(Ev::MoveConflict {

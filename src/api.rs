@@ -199,13 +199,25 @@ impl Client {
 
     /// Whether a path exists. Used before destructive or overwriting writes,
     /// since dufs's MOVE overwrites without asking.
+    ///
+    /// dufs answers `200` to `HEAD` on *any* path with a trailing slash, even
+    /// one that does not exist, so a directory can only be probed with a
+    /// `?json` listing and its `dir_exists` flag.
     pub async fn exists(&self, path: &RemotePath, is_dir: bool) -> Result<bool, ApiError> {
-        let url = if is_dir {
-            self.dir_url(path)
-        } else {
-            self.file_url(path)
-        };
-        let resp = self.request(reqwest::Method::HEAD, &url).send().await?;
+        if is_dir {
+            let url = format!("{}?json", self.dir_url(path));
+            let resp = self.request(reqwest::Method::GET, &url).send().await?;
+            let resp = Self::check(resp).await?;
+            let listing: Listing = resp
+                .json()
+                .await
+                .map_err(|e| ApiError::Parse(e.to_string()))?;
+            return Ok(listing.dir_exists);
+        }
+        let resp = self
+            .request(reqwest::Method::HEAD, &self.file_url(path))
+            .send()
+            .await?;
         match resp.status().as_u16() {
             200..=299 => Ok(true),
             404 => Ok(false),
@@ -562,6 +574,20 @@ mod tests {
     fn live_client() -> Option<Client> {
         let base = std::env::var("DUFS_TEST_URL").ok()?;
         Some(Client::new(base, None, false, false).unwrap())
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a live dufs server (DUFS_TEST_URL)"]
+    async fn exists_is_false_for_a_missing_directory() {
+        let Some(client) = live_client() else {
+            return;
+        };
+        // dufs answers 200 to HEAD on any trailing-slash path, so a directory
+        // probe must not go through HEAD. This is the regression that made a
+        // move report "target exists" for a brand-new path.
+        let ghost = RemotePath::root().join("definitely-missing-dir-xyz");
+        assert!(!client.exists(&ghost, true).await.unwrap());
+        assert!(!client.exists(&ghost, false).await.unwrap());
     }
 
     #[tokio::test]

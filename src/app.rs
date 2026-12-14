@@ -156,15 +156,12 @@ pub enum Dialogs {
     AddServer(ServerForm),
     EditServer(ServerForm),
     NewFolder(String),
-    Rename {
-        path: RemotePath,
-        name: String,
-    },
     ConfirmDelete {
         paths: Vec<RemotePath>,
     },
-    /// Move or rename the selected items. `path` is the text being edited;
-    /// the prefix shown before it is the current directory.
+    /// Move or rename the selected items. One dialog covers both: with one
+    /// source the typed value is its new full path (rename), with several it
+    /// is the folder they move into.
     Move {
         sources: Vec<RemotePath>,
         name: String,
@@ -947,17 +944,10 @@ fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
             app.navigate(parent, true);
         }
     }
-    // Shift+F2 moves/renames by path; plain F2 stays the quick rename.
-    if input.modifiers.shift && input.key_pressed(Key::F2) {
+    // One dialog does both: F2 opens it with the current name filled in, so
+    // pressing Enter after typing renames; typing a path moves.
+    if input.key_pressed(Key::F2) {
         app.open_move_dialog();
-    } else if input.key_pressed(Key::F2)
-        && let Some(server) = app.servers.get(app.active)
-        && let Some(entry) = server.selected_entries().first().cloned()
-    {
-        app.dialogs = Dialogs::Rename {
-            path: entry.path.clone(),
-            name: entry.name.clone(),
-        };
     }
 }
 
@@ -1819,7 +1809,6 @@ fn file_table(app: &mut App, ui: &mut Ui) {
     let mut clicked_row: Option<(RemotePath, bool, bool)> = None;
     let mut opened: Option<Entry> = None;
     let mut download: Option<Entry> = None;
-    let mut rename: Option<(RemotePath, String)> = None;
     let mut delete_selected = false;
     let mut move_selection = false;
     let mut copy_path: Option<RemotePath> = None;
@@ -1953,13 +1942,6 @@ fn file_table(app: &mut App, ui: &mut Ui) {
                         ui.close();
                     }
                     if ui
-                        .add_enabled(can_delete, egui::Button::new("重命名"))
-                        .clicked()
-                    {
-                        rename = Some((entry.path.clone(), entry.name.clone()));
-                        ui.close();
-                    }
-                    if ui
                         .add_enabled(can_delete, egui::Button::new("删除"))
                         .clicked()
                     {
@@ -2001,9 +1983,6 @@ fn file_table(app: &mut App, ui: &mut Ui) {
     if let Some(entry) = download {
         app.start_download(&entry);
     }
-    if let Some((path, name)) = rename {
-        app.dialogs = Dialogs::Rename { path, name };
-    }
     if delete_selected {
         app.dialogs = Dialogs::ConfirmDelete {
             paths: app
@@ -2042,7 +2021,6 @@ fn file_icons(app: &mut App, ui: &mut Ui) {
     let mut clicked_row: Option<(RemotePath, bool, bool)> = None;
     let mut opened: Option<Entry> = None;
     let mut download: Option<Entry> = None;
-    let mut rename: Option<(RemotePath, String)> = None;
     let mut delete_selected = false;
     let mut move_selection = false;
     let mut copy_path: Option<RemotePath> = None;
@@ -2136,13 +2114,6 @@ fn file_icons(app: &mut App, ui: &mut Ui) {
                             ui.close();
                         }
                         if ui
-                            .add_enabled(can_delete, egui::Button::new("重命名"))
-                            .clicked()
-                        {
-                            rename = Some((entry.path.clone(), entry.name.clone()));
-                            ui.close();
-                        }
-                        if ui
                             .add_enabled(can_delete, egui::Button::new("删除"))
                             .clicked()
                         {
@@ -2177,9 +2148,6 @@ fn file_icons(app: &mut App, ui: &mut Ui) {
     }
     if let Some(entry) = download {
         app.start_download(&entry);
-    }
-    if let Some((path, name)) = rename {
-        app.dialogs = Dialogs::Rename { path, name };
     }
     if delete_selected {
         app.dialogs = Dialogs::ConfirmDelete {
@@ -2791,32 +2759,110 @@ fn settings_about(_app: &mut App, ui: &mut egui::Ui) {
     ui.label(RichText::new(path).small().color(p.text_muted));
 }
 
+/// A modal dialog with one shared look: a title, an optional hint line, the
+/// caller's body, then a right-aligned Cancel / primary button pair. Every
+/// dialog in the app goes through this so padding, type sizes and button
+/// colours stay identical.
+struct DialogFrame<'a> {
+    id: &'a str,
+    title: &'a str,
+    hint: &'a str,
+    width: f32,
+    primary: &'a str,
+    danger: bool,
+    /// Optional extra button shown left of Cancel (e.g. "测试连接").
+    secondary: Option<&'a str>,
+}
+
+impl DialogFrame<'_> {
+    /// Draw the dialog. Returns `(submit, cancel, secondary)` for the caller
+    /// to act on; `secondary` is true only when that button was clicked.
+    fn show(self, ctx: &egui::Context, body: impl FnOnce(&mut Ui)) -> (bool, bool, bool) {
+        let p = theme::palette(ctx);
+        let (mut submit, mut cancel, mut secondary) = (false, false, false);
+        egui::Modal::new(egui::Id::unique(self.id)).show(ctx, |ui| {
+            ui.set_width(self.width);
+            ui.label(
+                RichText::new(self.title)
+                    .strong()
+                    .size(crate::theme::tokens::font::SUBHEAD),
+            );
+            if !self.hint.is_empty() {
+                ui.label(RichText::new(self.hint).small().color(p.text_muted));
+            }
+            ui.add_space(crate::theme::tokens::space::SM);
+            body(ui);
+            ui.add_space(crate::theme::tokens::space::MD);
+            ui.separator();
+            ui.add_space(crate::theme::tokens::space::XS);
+            ui.horizontal(|ui| {
+                // The secondary action sits on the left, away from the
+                // destructive/primary pair.
+                if let Some(label) = self.secondary
+                    && ui
+                        .add(
+                            egui::Button::new(label).corner_radius(egui::CornerRadius::same(
+                                crate::theme::tokens::radius::CONTROL,
+                            )),
+                        )
+                        .clicked()
+                {
+                    secondary = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let fill = if self.danger { p.danger } else { p.accent };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(self.primary).color(egui::Color32::WHITE),
+                            )
+                            .fill(fill)
+                            .corner_radius(egui::CornerRadius::same(
+                                crate::theme::tokens::radius::CONTROL,
+                            ))
+                            .min_size(egui::vec2(72.0, 28.0)),
+                        )
+                        .clicked()
+                    {
+                        submit = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new("取消")
+                                .corner_radius(egui::CornerRadius::same(
+                                    crate::theme::tokens::radius::CONTROL,
+                                ))
+                                .min_size(egui::vec2(72.0, 28.0)),
+                        )
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+        });
+        (submit, cancel, secondary)
+    }
+}
+
 fn dialogs(app: &mut App, ctx: &egui::Context) {
     match &mut app.dialogs {
         Dialogs::None => {}
         Dialogs::AddServer(form) => {
-            let mut submit = false;
-            let mut cancel = false;
             let mut form = form.clone();
-            egui::Modal::new(egui::Id::unique("add-server")).show(ctx, |ui| {
-                ui.set_width(420.0);
-                ui.heading("添加服务器");
-                server_form_ui(ui, &mut form);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("测试连接").clicked() {
-                        test_connection(app, &form, ui);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("保存").clicked() {
-                            submit = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-            });
+            let (submit, cancel, test) = DialogFrame {
+                id: "add-server",
+                title: "添加服务器",
+                hint: "填写 dufs 服务器的地址与认证信息。",
+                width: 460.0,
+                primary: "保存",
+                danger: false,
+                secondary: Some("测试连接"),
+            }
+            .show(ctx, |ui| server_form_ui(ui, &mut form));
+            if test {
+                test_connection(app, &form);
+            }
             if submit {
                 let config = form.to_config();
                 app.config.servers.push(config.clone());
@@ -2837,27 +2883,19 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
         }
         Dialogs::EditServer(form) => {
             let mut form = form.clone();
-            let mut submit = false;
-            let mut cancel = false;
-            egui::Modal::new(egui::Id::unique("edit-server")).show(ctx, |ui| {
-                ui.set_width(420.0);
-                ui.heading("编辑服务器");
-                server_form_ui(ui, &mut form);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("测试连接").clicked() {
-                        test_connection(app, &form, ui);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("保存").clicked() {
-                            submit = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-            });
+            let (submit, cancel, test) = DialogFrame {
+                id: "edit-server",
+                title: "编辑服务器",
+                hint: "修改后会自动重新连接。",
+                width: 460.0,
+                primary: "保存",
+                danger: false,
+                secondary: Some("测试连接"),
+            }
+            .show(ctx, |ui| server_form_ui(ui, &mut form));
+            if test {
+                test_connection(app, &form);
+            }
             if submit {
                 let config = form.to_config();
                 let index = app.active;
@@ -2883,31 +2921,26 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
         }
         Dialogs::NewFolder(name) => {
             let mut name_buf = name.clone();
-            let mut submit = false;
-            let mut cancel = false;
-            egui::Modal::new(egui::Id::unique("new-folder")).show(ctx, |ui| {
-                ui.set_width(320.0);
-                ui.heading("新建文件夹");
+            let mut enter = false;
+            let (s1, cancel, _) = DialogFrame {
+                id: "new-folder",
+                title: "新建文件夹",
+                hint: "在当前目录下创建一个新文件夹。",
+                width: 360.0,
+                primary: "创建",
+                danger: false,
+                secondary: None,
+            }
+            .show(ctx, |ui| {
                 let resp = ui.add(
                     TextEdit::singleline(&mut name_buf)
                         .desired_width(f32::INFINITY)
                         .hint_text("文件夹名称"),
                 );
                 resp.request_focus();
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    submit = true;
-                }
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("创建").clicked() {
-                            submit = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
+                enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             });
+            let submit = s1 || enter;
             if submit && !name_buf.trim().is_empty() {
                 if let Some(server) = app.servers.get(app.active) {
                     let path = server.cwd.join(name_buf.trim());
@@ -2933,60 +2966,49 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
             let cwd = cwd.clone();
             let mut name_buf = name.clone();
             let mut overwrite_buf = *overwrite;
-            let mut submit = false;
-            let mut cancel = false;
-            egui::Modal::new(egui::Id::unique("move")).show(ctx, |ui| {
-                ui.set_width(420.0);
-                ui.heading("移动 / 重命名");
-                if sources.len() == 1 {
-                    ui.label(format!(
-                        "输入「{}」的新路径。以 / 开头表示从根目录算起。",
-                        name
-                    ));
+            let single = sources.len() == 1;
+            let mut enter = false;
+            let (submit, cancel, _) = DialogFrame {
+                id: "move",
+                title: if single { "移动 / 重命名" } else { "移动" },
+                hint: if single {
+                    "输入新名称，或 / 开头的完整路径。"
                 } else {
-                    ui.label(format!(
-                        "输入目标文件夹，{} 个项目将移动到该文件夹下。",
-                        sources.len()
-                    ));
-                }
-                ui.label(RichText::new(format!("当前目录：{cwd}")).small().weak());
+                    "输入目标文件夹，选中项将移动进去。"
+                },
+                width: 420.0,
+                primary: "移动",
+                danger: false,
+                secondary: None,
+            }
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!("当前目录：{cwd}"))
+                        .small()
+                        .color(theme::palette(ui.ctx()).text_faint),
+                );
                 let resp = ui.add(
                     TextEdit::singleline(&mut name_buf)
                         .desired_width(f32::INFINITY)
-                        .hint_text(if sources.len() == 1 {
-                            "新名称或 /绝对/路径"
-                        } else {
-                            "目标文件夹名称或 /绝对/路径"
-                        }),
+                        .hint_text(if single { "新名称或 /绝对/路径" } else { "目标文件夹或 /绝对/路径" }),
                 );
                 resp.request_focus();
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    submit = true;
-                }
-                ui.checkbox(&mut overwrite_buf, "目标已存在时覆盖");
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("移动").clicked() {
-                            submit = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
+                enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                crate::theme::icons::checkbox(ui, &mut overwrite_buf, "目标已存在时覆盖");
             });
+            let submit = submit || enter;
             if submit {
                 let trimmed = name_buf.trim();
-                if !trimmed.is_empty() {
-                    app.submit_move(sources, resolve_move_target(&cwd, trimmed), overwrite_buf);
-                    app.dialogs = Dialogs::None;
-                } else {
+                if trimmed.is_empty() {
                     app.dialogs = Dialogs::Move {
                         sources,
                         name: name_buf,
                         cwd,
                         overwrite: overwrite_buf,
                     };
+                } else {
+                    app.submit_move(sources, resolve_move_target(&cwd, trimmed), overwrite_buf);
+                    app.dialogs = Dialogs::None;
                 }
             } else if cancel {
                 app.dialogs = Dialogs::None;
@@ -2999,126 +3021,55 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
                 };
             }
         }
-        Dialogs::Rename { path, name } => {
-            let mut name_buf = name.clone();
-            let path = path.clone();
-            let mut submit = false;
-            let mut cancel = false;
-            egui::Modal::new(egui::Id::unique("rename")).show(ctx, |ui| {
-                ui.set_width(320.0);
-                ui.heading("重命名");
-                let resp = ui.add(
-                    TextEdit::singleline(&mut name_buf)
-                        .desired_width(f32::INFINITY),
-                );
-                resp.request_focus();
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    submit = true;
-                }
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("确定").clicked() {
-                            submit = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-            });
-            if submit && !name_buf.trim().is_empty() && name_buf != path.name().unwrap_or("") {
-                let to = path.with_name(name_buf.trim());
-                // dufs's MOVE overwrites the destination without any warning
-                // (it ignores `Overwrite: F`), so a rename onto an existing
-                // name needs an explicit confirmation from the user.
-                let taken = app
-                    .servers
-                    .get(app.active)
-                    .is_some_and(|s| s.entries.iter().any(|e| e.path == to));
-                let pairs = vec![(path, to)];
-                if taken {
-                    app.dialogs = Dialogs::ConfirmMoveOverwrite {
-                        pairs,
-                        taken: vec![name_buf.trim().to_owned()],
-                    };
-                } else {
-                    app.worker.send(Cmd::MoveTo {
-                        server: app.active,
-                        pairs,
-                        overwrite: false,
-                    });
-                    app.dialogs = Dialogs::None;
-                }
-            } else if cancel || submit {
-                app.dialogs = Dialogs::None;
-            } else {
-                app.dialogs = Dialogs::Rename {
-                    path,
-                    name: name_buf,
-                };
-            }
-        }
         Dialogs::ConfirmDelete { paths } => {
             let paths = paths.clone();
-            let mut confirm = false;
-            let mut cancel = false;
-            egui::Modal::new(egui::Id::unique("confirm-delete")).show(ctx, |ui| {
-                ui.set_width(400.0);
-                ui.heading("确认删除");
+            let (yes, no, _) = DialogFrame {
+                id: "confirm-delete",
+                title: "确认删除",
+                hint: "服务器端删除不可恢复。",
+                width: 400.0,
+                primary: "删除",
+                danger: true,
+                secondary: None,
+            }
+            .show(ctx, |ui| {
                 ui.label(format!("将删除 {} 个项目：", paths.len()));
                 for p in paths.iter().take(10) {
                     ui.label(RichText::new(format!("  {p}")).monospace());
                 }
                 if paths.len() > 10 {
-                    ui.label(RichText::new(format!("  …还有 {} 个", paths.len() - 10)).weak());
+                    ui.label(
+                        RichText::new(format!("  …还有 {} 个", paths.len() - 10)).weak(),
+                    );
                 }
-                ui.add_space(6.0);
-                ui.label(RichText::new("服务器端删除不可恢复。").weak());
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("删除").clicked() {
-                            confirm = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
             });
-            if confirm {
+            if yes {
                 app.worker.send(Cmd::Delete {
                     server: app.active,
                     paths,
                 });
                 app.dialogs = Dialogs::None;
-            } else if cancel {
+            } else if no {
                 app.dialogs = Dialogs::None;
             }
         }
         Dialogs::ConfirmMoveOverwrite { pairs, taken } => {
             let pairs = pairs.clone();
             let taken = taken.clone();
-            let mut yes = false;
-            let mut no = false;
-            egui::Modal::new(egui::Id::unique("confirm-move-overwrite")).show(ctx, |ui| {
-                ui.set_width(400.0);
-                ui.heading("目标已存在");
-                ui.label(format!("{} 个同名项目已存在，要覆盖吗？", taken.len()));
+            let (yes, no, _) = DialogFrame {
+                id: "confirm-move-overwrite",
+                title: "目标已存在",
+                hint: "覆盖后原有内容会被替换。",
+                width: 400.0,
+                primary: "覆盖",
+                danger: true,
+                secondary: None,
+            }
+            .show(ctx, |ui| {
+                ui.label(format!("{} 个同名项目已存在：", taken.len()));
                 for name in taken.iter().take(10) {
                     ui.label(RichText::new(format!("  {name}")).monospace());
                 }
-                ui.add_space(6.0);
-                ui.label(RichText::new("覆盖后原有内容会被替换。").weak());
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("覆盖").clicked() {
-                            yes = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            no = true;
-                        }
-                    });
-                });
             });
             if yes {
                 app.worker.send(Cmd::MoveTo {
@@ -3133,21 +3084,17 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
         }
         Dialogs::ConfirmUploadOverwrite { id, local, remote } => {
             let (id, local, remote) = (*id, local.clone(), remote.clone());
-            let mut yes = false;
-            let mut no = false;
-            egui::Modal::new(egui::Id::unique("confirm-upload-overwrite")).show(ctx, |ui| {
-                ui.heading("远端已存在同名文件");
-                ui.label(format!("{} 已存在，要覆盖吗？", remote.name().unwrap_or_default()));
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("覆盖").clicked() {
-                            yes = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            no = true;
-                        }
-                    });
-                });
+            let (yes, no, _) = DialogFrame {
+                id: "confirm-upload-overwrite",
+                title: "远端已存在同名文件",
+                hint: "覆盖后原有文件会被替换。",
+                width: 400.0,
+                primary: "覆盖",
+                danger: true,
+                secondary: None,
+            }
+            .show(ctx, |ui| {
+                ui.label(remote.name().unwrap_or_default().to_owned());
             });
             if yes {
                 app.resend_upload(id, local, remote);
@@ -3196,24 +3143,25 @@ fn server_form_ui(ui: &mut Ui, form: &mut ServerForm) {
                     ui.end_row();
 
                     ui.label("");
-                    ui.checkbox(
+                    crate::theme::icons::checkbox(
+                        ui,
                         &mut form.save_password,
                         &format!("记住密码（{}）", crate::secrets::store_label()),
                     );
                     ui.end_row();
 
                     ui.label("");
-                    ui.checkbox(&mut form.skip_tls_verify, "跳过 HTTPS 证书校验（自签证书）");
+                    crate::theme::icons::checkbox(ui, &mut form.skip_tls_verify, "跳过 HTTPS 证书校验（自签证书）");
                     ui.end_row();
 
                     ui.label("");
-                    ui.checkbox(&mut form.use_proxy, "使用系统代理（局域网通常关闭）");
+                    crate::theme::icons::checkbox(ui, &mut form.use_proxy, "使用系统代理（局域网通常关闭）");
                     ui.end_row();
                 });
         });
 }
 
-fn test_connection(app: &mut App, form: &ServerForm, _ui: &mut Ui) {
+fn test_connection(app: &mut App, form: &ServerForm) {
     let config = form.to_config();
     let password = if form.password.is_empty() {
         secrets::load(&config).unwrap_or_default()
@@ -3304,6 +3252,35 @@ impl ServerForm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dialog_frame_runs_a_full_pass() {
+        // Every dialog is drawn through DialogFrame, so exercising it once
+        // proves the shared chrome (title, hint, body, buttons) is valid
+        // egui. A malformed layout or a bad id would panic here.
+        let ctx = egui::Context::default();
+        theme::install_style(&ctx);
+        ctx.begin_pass(Default::default());
+        let mut body_ran = false;
+        let (submit, cancel, secondary) = DialogFrame {
+            id: "test-dialog",
+            title: "标题",
+            hint: "提示行",
+            width: 400.0,
+            primary: "确定",
+            danger: false,
+            secondary: Some("测试"),
+        }
+        .show(&ctx, |ui| {
+            body_ran = true;
+            ui.label("正文");
+        });
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        assert!(body_ran, "the body closure must run");
+        // No interaction happened, so no button reports a click.
+        assert!(!submit && !cancel && !secondary);
+    }
 
     #[test]
     fn precedence_of_sort_arrows() {
