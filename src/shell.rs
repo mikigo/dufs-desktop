@@ -261,20 +261,26 @@ mod tests {
     }
 
     /// Set a file's mtime far enough in the past to be eligible for cleanup.
+    ///
+    /// Returns whether it worked. Some CI filesystems (overlayfs in a
+    /// container, for one) refuse `utimensat`, and a test that panicked on
+    /// that would fail for reasons unrelated to the code under test.
     #[cfg(unix)]
-    fn age(path: &Path, days_ago: u64) {
+    fn age(path: &Path, days_ago: u64) -> bool {
         let when = std::time::SystemTime::now()
             - std::time::Duration::from_secs(days_ago * 24 * 60 * 60 + 60);
-        set_mtime(path, when);
+        set_mtime(path, when)
     }
 
     #[cfg(unix)]
-    fn set_mtime(path: &Path, when: std::time::SystemTime) {
+    fn set_mtime(path: &Path, when: std::time::SystemTime) -> bool {
         // `filetime` is not a dependency; the std way to backdate a file on
         // unix is by opening it and calling `set_times` on the handle.
-        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) else {
+            return false;
+        };
         file.set_times(std::fs::FileTimes::new().set_modified(when))
-            .unwrap();
+            .is_ok()
     }
 
     #[test]
@@ -305,8 +311,10 @@ mod tests {
         let new = sub.join("new.bin");
         std::fs::write(&old, b"12345").unwrap();
         std::fs::write(&new, b"67890").unwrap();
-        age(&old, 10);
-        age(&new, 1);
+        if !age(&old, 10) || !age(&new, 1) {
+            // The filesystem rejected the timestamp change; nothing to test.
+            return;
+        }
 
         let report = cleanup_older_than(dir.path(), 7, std::time::SystemTime::now());
         assert_eq!(report.deleted, 1, "{report:?}");
@@ -324,7 +332,7 @@ mod tests {
         let target = Scratch::new("link-target");
         let outside = target.path().join("keep.txt");
         std::fs::write(&outside, b"x").unwrap();
-        age(&outside, 10);
+        let _ = age(&outside, 10);
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
 
