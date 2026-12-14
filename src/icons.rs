@@ -52,7 +52,7 @@ impl IconCache {
     /// each extension is resolved once.
     pub fn type_label(&mut self, name: &str, is_dir: bool) -> String {
         if is_dir {
-            return "文件夹".into();
+            return crate::i18n::t().folder.into();
         }
         let ext = extension_of(name);
         if !self.supported {
@@ -150,14 +150,14 @@ fn extension_of(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// The shell's type description, e.g. "Word 文档" or "文件夹".
-/// Type text when the shell has nothing to say: "PDF 文件", or "文件" if the
+/// Type text when the shell has nothing to say: "PDF file", or "File" if the
 /// name has no extension at all.
 fn fallback_type_label(ext: &str) -> String {
+    let t = crate::i18n::t();
     if ext.is_empty() {
-        "文件".into()
+        t.file.into()
     } else {
-        format!("{} 文件", ext.to_uppercase())
+        t.type_label_suffix(ext)
     }
 }
 

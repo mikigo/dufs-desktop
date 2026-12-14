@@ -35,7 +35,9 @@ pub fn open_path(path: &Path) -> Result<(), String> {
 
     // ShellExecuteW reports values <= 32 as failure codes.
     if rc <= 32 {
-        return Err(format!("ShellExecute 返回 {rc}（可能没有关联的打开方式）"));
+        return Err(crate::i18n::t()
+            .shell_open_failed
+            .replace("{rc}", &rc.to_string()));
     }
     Ok(())
 }
@@ -126,6 +128,88 @@ pub fn sanitize_dir_name(name: &str) -> String {
     out
 }
 
+/// What one cleanup pass did, for the status message.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CleanupReport {
+    /// Files deleted.
+    pub deleted: usize,
+    /// Files that could not be deleted (locked, permission denied, …).
+    pub failed: usize,
+    /// Bytes reclaimed, for a friendlier message.
+    pub freed: u64,
+}
+
+impl CleanupReport {
+    pub fn is_empty(&self) -> bool {
+        self.deleted == 0 && self.failed == 0
+    }
+}
+
+/// Delete files under `root` whose modification time is older than `days`.
+///
+/// Only this staging tree is touched: the caller passes the directory the app
+/// created for double-clicked files, never a download or user directory.
+/// Directories themselves are never removed — the tree structure is cheap to
+/// keep and removing it would be a surprising side effect.
+///
+/// Symlinks are skipped rather than followed: following one would delete a
+/// file outside the staging root, and a link loop would spin forever.
+/// Errors on individual files are counted, not propagated: one locked file
+/// must not stop the rest of the sweep.
+pub fn cleanup_older_than(root: &Path, days: u32, now: std::time::SystemTime) -> CleanupReport {
+    let mut report = CleanupReport::default();
+    // A zero or absurd age means "don't delete anything"; the guard lives
+    // here so a bad config value cannot wipe the staging area.
+    if days == 0 {
+        return report;
+    }
+    let cutoff = match now.checked_sub(std::time::Duration::from_secs(
+        u64::from(days).saturating_mul(24 * 60 * 60),
+    )) {
+        Some(cutoff) => cutoff,
+        None => return report,
+    };
+    visit(root, cutoff, &mut report);
+    report
+}
+
+fn visit(dir: &Path, cutoff: std::time::SystemTime, report: &mut CleanupReport) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            visit(&path, cutoff, report);
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        // A file with no readable mtime has no safe age to judge; leave it.
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if modified >= cutoff {
+            continue;
+        }
+        let size = meta.len();
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                report.deleted += 1;
+                report.freed = report.freed.saturating_add(size);
+            }
+            Err(_) => report.failed += 1,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +230,109 @@ mod tests {
     fn sanitize_handles_empty() {
         assert_eq!(sanitize_dir_name(""), "server");
         assert_eq!(sanitize_dir_name("   "), "server");
+    }
+
+    /// A scratch directory under the system temp dir, removed on drop.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "dufs-cleanup-{tag}-{}-{:?}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            std::fs::create_dir_all(&dir).expect("create scratch dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Set a file's mtime far enough in the past to be eligible for cleanup.
+    #[cfg(unix)]
+    fn age(path: &Path, days_ago: u64) {
+        let when = std::time::SystemTime::now()
+            - std::time::Duration::from_secs(days_ago * 24 * 60 * 60 + 60);
+        set_mtime(path, when);
+    }
+
+    #[cfg(unix)]
+    fn set_mtime(path: &Path, when: std::time::SystemTime) {
+        // `filetime` is not a dependency; the std way to backdate a file on
+        // unix is by opening it and calling `set_times` on the handle.
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(when))
+            .unwrap();
+    }
+
+    #[test]
+    fn cleanup_with_zero_days_deletes_nothing() {
+        let dir = Scratch::new("zero-days");
+        std::fs::write(dir.path().join("a.txt"), b"x").unwrap();
+        let report = cleanup_older_than(dir.path(), 0, std::time::SystemTime::now());
+        assert!(report.is_empty());
+        assert!(dir.path().join("a.txt").exists());
+    }
+
+    #[test]
+    fn cleanup_keeps_recent_files() {
+        let dir = Scratch::new("recent");
+        std::fs::write(dir.path().join("a.txt"), b"x").unwrap();
+        let report = cleanup_older_than(dir.path(), 7, std::time::SystemTime::now());
+        assert_eq!(report.deleted, 0);
+        assert!(dir.path().join("a.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_removes_old_files_and_keeps_the_tree() {
+        let dir = Scratch::new("old");
+        let sub = dir.path().join("server");
+        std::fs::create_dir_all(&sub).unwrap();
+        let old = sub.join("old.bin");
+        let new = sub.join("new.bin");
+        std::fs::write(&old, b"12345").unwrap();
+        std::fs::write(&new, b"67890").unwrap();
+        age(&old, 10);
+        age(&new, 1);
+
+        let report = cleanup_older_than(dir.path(), 7, std::time::SystemTime::now());
+        assert_eq!(report.deleted, 1, "{report:?}");
+        assert_eq!(report.freed, 5);
+        assert!(!old.exists(), "the old file must be gone");
+        assert!(new.exists(), "the recent file must stay");
+        // Directories are kept, only files are removed.
+        assert!(sub.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_skips_symlinks() {
+        let dir = Scratch::new("links");
+        let target = Scratch::new("link-target");
+        let outside = target.path().join("keep.txt");
+        std::fs::write(&outside, b"x").unwrap();
+        age(&outside, 10);
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        let report = cleanup_older_than(dir.path(), 7, std::time::SystemTime::now());
+        assert_eq!(report.deleted, 0);
+        assert!(
+            outside.exists(),
+            "a symlink must not cause an outside delete"
+        );
     }
 }

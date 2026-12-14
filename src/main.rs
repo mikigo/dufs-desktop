@@ -9,6 +9,7 @@
 mod api;
 mod app;
 mod config;
+mod i18n;
 mod icons;
 mod remote_path;
 mod secrets;
@@ -29,6 +30,7 @@ impl eframe::App for app::App {
                 theme: self.ui.theme.clone(),
                 view: self.ui.view_mode.as_config().into(),
                 sidebar_width: self.ui.sidebar_width,
+                language: self.ui.language.as_config().into(),
             };
             let _ = self.config.save();
         }

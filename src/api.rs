@@ -35,24 +35,40 @@ impl fmt::Debug for Credentials {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
-    #[error("未登录或用户名/密码错误")]
     Unauthorized,
-    #[error("没有权限：服务器该目录为只读")]
     Forbidden,
-    #[error("路径不存在")]
     NotFound,
-    #[error("服务器地址或路径前缀无效（HTTP 400）")]
     BadPath,
-    #[error("服务器返回 {0}：{1}")]
     Status(u16, String),
-    #[error("网络错误：{0}")]
     Network(String),
-    #[error("读写本地文件失败：{0}")]
     Io(String),
-    #[error("服务器响应无法解析：{0}")]
     Parse(String),
-    #[error("已取消")]
     Cancelled,
+    /// A pre-overwrite server-side backup failed; the upload was aborted.
+    BackupFailed(String, String),
+}
+
+/// Hand-written rather than `#[error("…")]` because the text depends on the
+/// UI language, which is a runtime choice; a derive would bake it in at
+/// compile time.
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let t = crate::i18n::t();
+        match self {
+            ApiError::Unauthorized => f.write_str(t.err_unauthorized),
+            ApiError::Forbidden => f.write_str(t.err_forbidden),
+            ApiError::NotFound => f.write_str(t.err_not_found),
+            ApiError::BadPath => f.write_str(t.err_bad_prefix),
+            ApiError::Status(code, msg) => {
+                f.write_str(&t.err_status.replace("{0}", &code.to_string()).replace("{1}", msg))
+            }
+            ApiError::Network(e) => f.write_str(&t.err_network.replace("{0}", e)),
+            ApiError::Io(e) => f.write_str(&t.err_io.replace("{0}", e)),
+            ApiError::Parse(e) => f.write_str(&t.err_parse.replace("{0}", e)),
+            ApiError::Cancelled => f.write_str(t.err_cancelled),
+            ApiError::BackupFailed(path, e) => f.write_str(&t.backup_failed(path, e)),
+        }
+    }
 }
 
 impl From<reqwest::Error> for ApiError {
@@ -171,6 +187,11 @@ impl Client {
 
     fn dir_url(&self, path: &RemotePath) -> String {
         format!("{}{}", self.base, path.to_url_path())
+    }
+
+    #[cfg(test)]
+    pub fn file_url_for_test(&self, path: &RemotePath) -> String {
+        self.file_url(path)
     }
 
     fn file_url(&self, path: &RemotePath) -> String {
@@ -382,6 +403,13 @@ impl Client {
         self.destination_method("MOVE", from, to).await
     }
 
+    /// Server-side copy. dufs 0.47 answers `COPY` with 204, creates missing
+    /// destination parents, and silently overwrites an existing destination —
+    /// so callers pick a name that cannot collide.
+    pub async fn copy_path(&self, from: &RemotePath, to: &RemotePath) -> Result<(), ApiError> {
+        self.destination_method("COPY", from, to).await
+    }
+
     /// Move `path` to `to`, creating missing parent folders first.
     ///
     /// MOVE does not create its destination's parents the way PUT does, so a
@@ -574,6 +602,19 @@ mod tests {
     fn live_client() -> Option<Client> {
         let base = std::env::var("DUFS_TEST_URL").ok()?;
         Some(Client::new(base, None, false, false).unwrap())
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a live dufs server (DUFS_TEST_URL)"]
+    async fn debug_copy_destination() {
+        let Some(client) = live_client() else { return };
+        let from = RemotePath::parse("/folder1/FAQ.md");
+        let to = crate::config::backup_target(&from, "STAMP").unwrap();
+        eprintln!("FROM = {}", client.file_url_for_test(&from));
+        eprintln!("TO   = {}", client.file_url_for_test(&to));
+        eprintln!("TO path = {to}");
+        client.copy_path(&from, &to).await.unwrap();
+        eprintln!("copy ok; exists(to) = {:?}", client.exists(&to, false).await);
     }
 
     #[tokio::test]

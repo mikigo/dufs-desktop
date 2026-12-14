@@ -78,6 +78,10 @@ pub enum Cmd {
         /// When false, a target that already exists is reported back instead
         /// of overwritten (dufs's PUT replaces silently).
         overwrite: bool,
+        /// Server-side backup folders from the server's config. When the
+        /// target exists and lies under one of these, the old file is copied
+        /// to `/backup/<original path>` before it is replaced.
+        backup_dirs: Vec<String>,
     },
     Download {
         server: usize,
@@ -92,7 +96,18 @@ pub enum Cmd {
     Shutdown,
 }
 
-#[derive(Debug)]
+/// What to do about an existing upload target.
+///
+/// `None` means "no backup configured for this path", which makes the caller
+/// fall back to the usual overwrite prompt. A backup sends the old file to
+/// `/backup/<original path>-<timestamp>`.
+fn backup_decision(backup_dirs: &[String], remote: &RemotePath) -> Option<RemotePath> {
+    if !crate::config::backup_applies_to(backup_dirs, remote) {
+        return None;
+    }
+    crate::config::backup_target(remote, &crate::config::timestamp_suffix())
+}
+
 pub enum Ev {
     Connected {
         server: usize,
@@ -133,6 +148,12 @@ pub enum Ev {
     },
     /// An upload target already exists and the user has not confirmed
     /// overwriting it. The UI shows a prompt and re-sends with `overwrite`.
+    /// The overwritten file was copied to `backup` before being replaced.
+    UploadBackedUp {
+        server: usize,
+        id: TransferId,
+        backup: RemotePath,
+    },
     UploadConflict {
         server: usize,
         id: TransferId,
@@ -255,6 +276,7 @@ fn dispatch_loop(
                 remote,
                 mkdirs,
                 overwrite,
+                backup_dirs,
             } => {
                 let cancel = Arc::new(AtomicBool::new(false));
                 cancels.lock().unwrap().insert(id, cancel.clone());
@@ -265,14 +287,42 @@ fn dispatch_loop(
                         && let Some(client) = get_client(&clients, server)
                         && matches!(client.exists(&remote, false).await, Ok(true))
                     {
-                        cancels.lock().unwrap().remove(&id);
-                        let _ = ev_tx.send(Ev::UploadConflict {
-                            server,
-                            id,
-                            local,
-                            remote,
-                        });
-                        return;
+                        let backup = backup_decision(&backup_dirs, &remote);
+                        if let Some(backup_to) = backup {
+                            // Backing up is a precondition for overwriting:
+                            // if the copy fails, abort rather than destroy
+                            // the only copy of the old file.
+                            match client.copy_path(&remote, &backup_to).await {
+                                Ok(()) => {
+                                    let _ = ev_tx.send(Ev::UploadBackedUp {
+                                        server,
+                                        id,
+                                        backup: backup_to,
+                                    });
+                                }
+                                Err(e) => {
+                                    cancels.lock().unwrap().remove(&id);
+                                    let _ = ev_tx.send(Ev::TransferDone {
+                                        server,
+                                        id,
+                                        result: Err(ApiError::BackupFailed(
+                                            backup_to.to_string(),
+                                            e.to_string(),
+                                        )),
+                                    });
+                                    return;
+                                }
+                            }
+                        } else {
+                            cancels.lock().unwrap().remove(&id);
+                            let _ = ev_tx.send(Ev::UploadConflict {
+                                server,
+                                id,
+                                local,
+                                remote,
+                            });
+                            return;
+                        }
                     }
                     run_transfer(
                         clients,
@@ -355,7 +405,7 @@ async fn run_transfer<F, Fut>(
         let _ = ev_tx.send(Ev::TransferDone { server, id, result });
     };
     let Some(client) = get_client(&clients, server) else {
-        done(Err(ApiError::Network("未连接".into())));
+        done(Err(ApiError::Network(crate::i18n::t().err_not_connected.into())));
         return;
     };
     // Limit concurrent transfers so a 200-file drop does not open 200 sockets.
@@ -450,7 +500,7 @@ async fn handle_simple(cmd: Cmd, ev_tx: Sender<Ev>, clients: ClientMap) {
         } => {
             let result = match get_client(&clients, server) {
                 Some(client) => client.search(&path, &query).await.map(|l| (path, l)),
-                None => Err(ApiError::Network("未连接".into())),
+                None => Err(ApiError::Network(crate::i18n::t().err_not_connected.into())),
             };
             let _ = ev_tx.send(Ev::Searched {
                 server,
@@ -462,7 +512,7 @@ async fn handle_simple(cmd: Cmd, ev_tx: Sender<Ev>, clients: ClientMap) {
             let parent = path.parent().unwrap_or_else(RemotePath::root);
             let result = match get_client(&clients, server) {
                 Some(client) => client.create_dir(&path).await,
-                None => Err(ApiError::Network("未连接".into())),
+                None => Err(ApiError::Network(crate::i18n::t().err_not_connected.into())),
             };
             let _ = ev_tx.send(Ev::Mutated {
                 server,
@@ -486,7 +536,7 @@ async fn handle_simple(cmd: Cmd, ev_tx: Sender<Ev>, clients: ClientMap) {
                     }
                     result
                 }
-                None => Err(ApiError::Network("未连接".into())),
+                None => Err(ApiError::Network(crate::i18n::t().err_not_connected.into())),
             };
             let _ = ev_tx.send(Ev::Mutated {
                 server,
@@ -503,7 +553,7 @@ async fn handle_simple(cmd: Cmd, ev_tx: Sender<Ev>, clients: ClientMap) {
                 let _ = ev_tx.send(Ev::MoveDone {
                     server,
                     moved: 0,
-                    failed: vec![(String::new(), "未连接".into())],
+                    failed: vec![(String::new(), crate::i18n::t().err_not_connected.into())],
                 });
                 return;
             };
@@ -581,10 +631,36 @@ async fn fetch(clients: &ClientMap, server: usize, path: &RemotePath) -> Result<
                 path: path.clone(),
                 listing,
             }),
-        None => Err(ApiError::Network("未连接".into())),
+        None => Err(ApiError::Network(crate::i18n::t().err_not_connected.into())),
     }
 }
 
 fn get_client(clients: &ClientMap, server: usize) -> Option<Arc<Client>> {
     clients.lock().unwrap().get(&server).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_decision_only_fires_under_configured_dirs() {
+        let dirs = vec!["/photos".to_owned()];
+        let inside = RemotePath::parse("/photos/a.txt");
+        let outside = RemotePath::parse("/docs/a.txt");
+
+        let backup = backup_decision(&dirs, &inside).expect("inside is covered");
+        let name = backup.name().unwrap_or_default();
+        assert!(
+            name.starts_with("a-") && name.ends_with(".txt"),
+            "backup name should carry a stamp: {name}"
+        );
+        assert!(
+            backup.to_string().starts_with("/backup/photos/"),
+            "backup should live under /backup: {backup}"
+        );
+
+        assert!(backup_decision(&dirs, &outside).is_none());
+        assert!(backup_decision(&[], &inside).is_none());
+    }
 }

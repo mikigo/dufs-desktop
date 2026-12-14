@@ -108,7 +108,8 @@ pub struct SearchHit {
 #[derive(Debug, Default)]
 pub struct ServerState {
     pub config: ServerConfig,
-    pub status: ConnStatus,    pub error: Option<String>,
+    pub status: ConnStatus,
+    pub error: Option<String>,
     pub user: Option<String>,
     pub allow_upload: bool,
     pub allow_delete: bool,
@@ -257,6 +258,24 @@ impl ServerState {
         self.selection.clear();
         self.selection.insert(path.clone());
         self.anchor = Some(path);
+    }
+
+    /// Apply a rubber-band selection.
+    ///
+    /// `hits` are the entries the band currently covers; with `additive` the
+    /// band is unioned with the selection that existed when the gesture
+    /// started (`base`), so Ctrl/Shift + drag extends rather than replaces.
+    /// With several hits the anchor follows the first one in listing order,
+    /// so a following Shift+click continues from a sensible place.
+    pub fn marquee_select(&mut self, hits: &[RemotePath], base: &HashSet<RemotePath>, additive: bool) {
+        self.selection.clear();
+        if additive {
+            self.selection.extend(base.iter().cloned());
+        }
+        self.selection.extend(hits.iter().cloned());
+        if let Some(first) = hits.first() {
+            self.anchor = Some(first.clone());
+        }
     }
 
     /// Mark cached folders stale after a mutation so the tree reloads them.
@@ -418,6 +437,7 @@ mod tests {
             skip_tls_verify: false,
             use_proxy: false,
             download_dir: PathBuf::from("."),
+            upload_backup_dirs: Vec::new(),
         });
         s.entries = vec![entry("z.txt", false), entry("a-dir", true), entry("b.txt", false)];
         s.sort_entries();
@@ -436,11 +456,50 @@ mod tests {
             skip_tls_verify: false,
             use_proxy: false,
             download_dir: PathBuf::from("."),
+            upload_backup_dirs: Vec::new(),
         });
         s.entries = (0..5).map(|i| entry(&format!("f{i}"), false)).collect();
         s.click_row(&s.entries[1].path.clone(), false, false);
         s.click_row(&s.entries[3].path.clone(), false, true);
         assert_eq!(s.selection.len(), 3);
+    }
+
+    #[test]
+    fn marquee_replaces_or_extends_the_selection() {
+        let mut s = ServerState::new(ServerConfig {
+            name: "t".into(),
+            base_url: "http://x".into(),
+            path_prefix: String::new(),
+            username: String::new(),
+            save_password: false,
+            skip_tls_verify: false,
+            use_proxy: false,
+            download_dir: PathBuf::from("."),
+            upload_backup_dirs: Vec::new(),
+        });
+        s.entries = (0..5).map(|i| entry(&format!("f{i}"), false)).collect();
+        let paths: Vec<RemotePath> = s.entries.iter().map(|e| e.path.clone()).collect();
+
+        // A plain drag replaces whatever was selected.
+        s.selection = [paths[4].clone()].into_iter().collect();
+        s.marquee_select(&[paths[1].clone(), paths[2].clone()], &HashSet::new(), false);
+        assert_eq!(s.selection.len(), 2);
+        assert!(!s.selection.contains(&paths[4]));
+        assert_eq!(s.anchor.as_ref(), Some(&paths[1]));
+
+        // An additive drag keeps the selection it started with.
+        let base: HashSet<RemotePath> = [paths[0].clone()].into_iter().collect();
+        s.marquee_select(&[paths[3].clone()], &base, true);
+        assert_eq!(s.selection.len(), 2);
+        assert!(s.selection.contains(&paths[0]));
+        assert!(s.selection.contains(&paths[3]));
+
+        // Empty hits clear everything in replace mode, and leave the anchor
+        // alone in additive mode (there is nothing new to anchor on).
+        s.marquee_select(&[], &base, true);
+        assert_eq!(s.selection.len(), 1);
+        s.marquee_select(&[], &HashSet::new(), false);
+        assert!(s.selection.is_empty());
     }
 
     #[test]
@@ -454,6 +513,7 @@ mod tests {
             skip_tls_verify: false,
             use_proxy: false,
             download_dir: PathBuf::from("."),
+            upload_backup_dirs: Vec::new(),
         });
         s.navigate(RemotePath::parse("/a"), true);
         s.navigate(RemotePath::parse("/a/b"), true);

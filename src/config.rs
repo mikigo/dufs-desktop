@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::remote_path::RemotePath;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -20,6 +22,36 @@ pub struct Config {
     /// upgrading an old config behaves sensibly.
     #[serde(default)]
     pub temp_dir: String,
+    /// Periodic cleanup of the staging directory above.
+    #[serde(default)]
+    pub temp_cleanup: TempCleanup,
+}
+
+/// Automatic deletion of old files in the staging directory.
+///
+/// Off by default: deleting files the user may still be working with is a
+/// destructive enough default that it should be opt-in.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TempCleanup {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Files not modified for this many days are removed. `0` is treated as
+    /// "keep forever" rather than "delete everything".
+    #[serde(default = "default_cleanup_days")]
+    pub days: u32,
+}
+
+impl Default for TempCleanup {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            days: default_cleanup_days(),
+        }
+    }
+}
+
+fn default_cleanup_days() -> u32 {
+    7
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +78,13 @@ pub struct ServerConfig {
     pub use_proxy: bool,
     #[serde(default = "default_download_dir")]
     pub download_dir: PathBuf,
+    /// Remote folders whose uploads get a server-side backup when the target
+    /// name already exists. Empty means no backups anywhere.
+    ///
+    /// A path here covers itself and everything below it; uploads elsewhere
+    /// are unaffected.
+    #[serde(default)]
+    pub upload_backup_dirs: Vec<String>,
 }
 
 fn default_download_dir() -> PathBuf {
@@ -65,6 +104,10 @@ pub struct UiConfig {
     /// Folder-tree width in points; 0 means "use the built-in default".
     #[serde(default)]
     pub sidebar_width: f32,
+    /// `en` or `zh`. English is the default, so a config that predates this
+    /// field keeps the old English-first behaviour.
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 fn default_theme() -> String {
@@ -73,6 +116,10 @@ fn default_theme() -> String {
 
 fn default_view() -> String {
     "list".into()
+}
+
+fn default_language() -> String {
+    "en".into()
 }
 
 /// Default staging directory for opened files: `~/.dufs-desktop`.
@@ -88,6 +135,7 @@ impl Default for UiConfig {
             theme: default_theme(),
             view: default_view(),
             sidebar_width: 0.0,
+            language: default_language(),
         }
     }
 }
@@ -103,8 +151,84 @@ impl Default for ServerConfig {
             skip_tls_verify: false,
             use_proxy: false,
             download_dir: default_download_dir(),
+            upload_backup_dirs: Vec::new(),
         }
     }
+}
+
+/// Compact UTC timestamp for backup file names, e.g. `20261214-153045`.
+///
+/// Hand-rolled from the same civil-date algorithm the table uses, so no date
+/// library is needed. Seconds are included so two overwrites in the same
+/// session cannot silently back up onto each other.
+pub fn timestamp_suffix() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let (y, m, d) = crate::theme::civil_from_days(days as i64);
+    format!(
+        "{y:04}{m:02}{d:02}-{:02}{:02}{:02}",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// Root under which backups of overwritten uploads are kept.
+pub const BACKUP_ROOT: &str = "backup";
+
+/// Where a backup of `target` goes: `/backup` plus the original path, with
+/// a takeover-proof timestamp inserted before the extension.
+///
+/// `stamp` is supplied by the caller so this stays a pure function and its
+/// formatting is testable; the worker passes a compact UTC timestamp.
+pub fn backup_target(target: &RemotePath, stamp: &str) -> Option<RemotePath> {
+    let name = target.name()?;
+    let parent = target.parent()?;
+    let (stem, ext) = match name.rfind('.') {
+        // A leading dot means a hidden file, not an extension (".bashrc").
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let renamed = format!("{stem}-{stamp}{ext}");
+    let mut out = RemotePath::root().join(BACKUP_ROOT);
+    for seg in parent.segments() {
+        out = out.join(seg);
+    }
+    Some(out.join(&renamed))
+}
+
+/// Parsed, deduplicated backup roots. Blank entries and `/` are dropped:
+/// backing up the whole share is never intended and would match every upload.
+pub fn backup_roots(raw: &[String]) -> Vec<RemotePath> {
+    let mut out: Vec<RemotePath> = Vec::new();
+    for entry in raw {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // A bare name like `photos` is a top-level folder; `/photos/` means
+        // the same thing.
+        let path = RemotePath::parse(trimmed);
+        if path.is_root() || out.contains(&path) {
+            continue;
+        }
+        out.push(path);
+    }
+    out
+}
+
+/// Whether an upload landing on `target` should be backed up first.
+pub fn backup_applies_to(raw: &[String], target: &RemotePath) -> bool {
+    if target.is_root() {
+        return false;
+    }
+    backup_roots(raw)
+        .iter()
+        .any(|root| target == root || target.ancestors().any(|a| &a == root))
 }
 
 impl ServerConfig {
@@ -236,6 +360,7 @@ mod tests {
             skip_tls_verify: false,
             use_proxy: false,
             download_dir: PathBuf::from("."),
+            upload_backup_dirs: Vec::new(),
         }
     }
 
@@ -326,6 +451,7 @@ mod tests {
             servers: vec![server("files")],
             ui: UiConfig::default(),
             temp_dir: String::new(),
+            temp_cleanup: TempCleanup::default(),
         };
         let text = serde_json::to_string(&cfg).unwrap();
         let back: Config = serde_json::from_str(&text).unwrap();
@@ -356,8 +482,10 @@ mod tests {
                 theme: "dark".into(),
                 view: "icons".into(),
                 sidebar_width: 312.5,
+                language: "zh".into(),
             },
             temp_dir: String::new(),
+            temp_cleanup: TempCleanup::default(),
         };
         let text = serde_json::to_string(&cfg).unwrap();
         let back: Config = serde_json::from_str(&text).unwrap();
@@ -373,5 +501,85 @@ mod tests {
         assert_eq!(cfg.ui.theme, "light");
         assert_eq!(cfg.ui.view, "list");
         assert_eq!(cfg.ui.sidebar_width, 0.0);
+    }
+
+    #[test]
+    fn backup_target_mirrors_the_original_path() {
+        let target = RemotePath::parse("/photos/2024/a.txt");
+        assert_eq!(
+            backup_target(&target, "20261214-153045")
+                .unwrap()
+                .to_string(),
+            "/backup/photos/2024/a-20261214-153045.txt"
+        );
+        // No extension: the stamp goes at the end.
+        let bare = RemotePath::parse("/photos/README");
+        assert_eq!(
+            backup_target(&bare, "s").unwrap().to_string(),
+            "/backup/photos/README-s"
+        );
+        // A dotted name without an extension must not lose its dot.
+        let hidden = RemotePath::parse("/photos/.bashrc");
+        assert_eq!(
+            backup_target(&hidden, "s").unwrap().to_string(),
+            "/backup/photos/.bashrc-s"
+        );
+        // The root itself has no name to back up.
+        assert!(backup_target(&RemotePath::root(), "s").is_none());
+    }
+
+    #[test]
+    fn backup_applies_only_under_configured_folders() {
+        let mut s = server("");
+        s.upload_backup_dirs = vec!["/photos".into(), " folder1 ".into(), "".into(), "/".into()];
+
+        let covered = |p: &str| backup_applies_to(&s.upload_backup_dirs, &RemotePath::parse(p));
+        assert!(covered("/photos/a.txt"));
+        assert!(covered("/photos/deep/a.txt"));
+        // The configured folder itself is covered too.
+        assert!(covered("/photos"));
+        // A bare name is a top-level folder.
+        assert!(covered("/folder1/a.txt"));
+        // A prefix that is not a path component does not match.
+        assert!(!covered("/photos2/a.txt"));
+        assert!(!covered("/elsewhere/a.txt"));
+        // "/" was dropped, so the root is never backed up wholesale.
+        assert!(!covered("/anything/a.txt"));
+        // Duplicates collapse.
+        s.upload_backup_dirs = vec!["/a".into(), "/a/".into()];
+        assert_eq!(backup_roots(&s.upload_backup_dirs).len(), 1);
+    }
+
+    #[test]
+    fn timestamp_suffix_has_the_expected_shape() {
+        let stamp = timestamp_suffix();
+        assert_eq!(stamp.len(), "20261214-153045".len(), "{stamp}");
+        let (date, time) = stamp.split_once('-').expect("date-time split");
+        assert_eq!(date.len(), 8);
+        assert_eq!(time.len(), 6);
+        assert!(date.chars().all(|c| c.is_ascii_digit()));
+        assert!(time.chars().all(|c| c.is_ascii_digit()));
+    }
+
+    #[test]
+    fn temp_cleanup_defaults_are_off_with_a_sane_age() {
+        // Cleanup deletes files, so a config that predates the field must
+        // not silently start deleting.
+        let cfg: Config = serde_json::from_str(r#"{"servers":[]}"#).unwrap();
+        assert!(!cfg.temp_cleanup.enabled);
+        assert_eq!(cfg.temp_cleanup.days, 7);
+    }
+
+    #[test]
+    fn temp_cleanup_survives_a_roundtrip() {
+        let cfg = Config {
+            temp_cleanup: TempCleanup {
+                enabled: true,
+                days: 30,
+            },
+            ..Config::default()
+        };
+        let back: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.temp_cleanup, cfg.temp_cleanup);
     }
 }
