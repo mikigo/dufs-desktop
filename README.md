@@ -1,8 +1,8 @@
-# dufs-desktop
-
 <p align="center">
   <img src="assets/icon.png" width="112" alt="dufs-desktop">
 </p>
+
+<h1 align="center">dufs-desktop</h1>
 
 <p align="center">
   <strong>dufs 服务器上的文件，像本地文件一样操作。</strong><br>
