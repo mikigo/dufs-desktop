@@ -521,6 +521,13 @@ async fn handle_simple(cmd: Cmd, ev_tx: Sender<Ev>, clients: ClientMap) {
             });
         }
         Cmd::Delete { server, paths } => {
+            // Defence in depth: the UI hides delete under /backup, but the
+            // backups are the only copy of overwritten files, so the command
+            // itself refuses them too.
+            let paths: Vec<RemotePath> = paths
+                .into_iter()
+                .filter(|p| !crate::config::is_protected(p))
+                .collect();
             let mut parents: Vec<RemotePath> =
                 paths.iter().filter_map(|p| p.parent()).collect();
             parents.sort();
@@ -586,6 +593,16 @@ async fn handle_simple(cmd: Cmd, ev_tx: Sender<Ev>, clients: ClientMap) {
                 if from == to {
                     continue;
                 }
+                // Same guard as delete: anything under /backup stays put.
+                if crate::config::is_protected(from)
+                    || crate::config::is_protected(to)
+                {
+                    failed.push((
+                        to.name().unwrap_or_default().to_owned(),
+                        crate::i18n::t().protected_path.into(),
+                    ));
+                    continue;
+                }
                 match client.move_into(from, to).await {
                     Ok(()) => moved += 1,
                     Err(e) => failed.push((
@@ -642,6 +659,24 @@ fn get_client(clients: &ClientMap, server: usize) -> Option<Arc<Client>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_paths_are_dropped_before_delete() {
+        // Mirrors the filter in `Cmd::Delete`: the UI hides these already,
+        // but the command must refuse them on its own.
+        let paths = vec![
+            RemotePath::parse("/photos/a.txt"),
+            RemotePath::parse("/backup/photos/a-1.txt"),
+            RemotePath::parse("/backup"),
+            RemotePath::parse("/docs/b.txt"),
+        ];
+        let kept: Vec<String> = paths
+            .into_iter()
+            .filter(|p| !crate::config::is_protected(p))
+            .map(|p| p.to_string())
+            .collect();
+        assert_eq!(kept, vec!["/photos/a.txt", "/docs/b.txt"]);
+    }
 
     #[test]
     fn backup_decision_only_fires_under_configured_dirs() {

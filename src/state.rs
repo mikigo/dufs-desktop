@@ -152,6 +152,19 @@ impl ServerState {
         self.status == ConnStatus::Ready
     }
 
+    /// Whether the current folder is off-limits for delete and move.
+    ///
+    /// Checked at the folder rather than per row: the only protected tree is
+    /// `/backup`, so browsing it should present a read-only view.
+    pub fn cwd_is_protected(&self) -> bool {
+        crate::config::is_protected(&self.cwd)
+    }
+
+    /// Whether the current selection contains anything protected.
+    pub fn selection_is_protected(&self) -> bool {
+        self.selection.iter().any(crate::config::is_protected)
+    }
+
     /// Replace the current listing from a worker result, ignoring stale
     /// responses so fast back/forward clicks cannot show an older directory.
     pub fn apply_listing(&mut self, req: ReqId, result: Result<DirResult, crate::api::ApiError>) -> bool {

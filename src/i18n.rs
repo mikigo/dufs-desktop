@@ -230,6 +230,7 @@ pub struct Strings {
     pub backup_dirs_label: &'static str,
     pub backup_dirs_placeholder: &'static str,
     pub backup_dirs_hint: &'static str,
+    pub protected_path: &'static str,
     pub test_root_missing: &'static str,
     pub test_failed: &'static str,
 
@@ -648,6 +649,7 @@ pub static EN: Strings = Strings {
     backup_dirs_placeholder: "/photos
 /folder1",
     backup_dirs_hint: "One folder per line. When an upload would overwrite an existing file under one of them, the old file is copied to /backup/<path> first.",
+    protected_path: "Backup files are read-only: move and delete are disabled under /backup",
     test_root_missing: "Server reachable, but the root folder does not exist",
     test_failed: "Connection failed: address unreachable or credentials wrong",
 
@@ -809,6 +811,7 @@ pub static ZH: Strings = Strings {
     backup_dirs_placeholder: "/photos
 /folder1",
     backup_dirs_hint: "每行一个目录。在这些目录下上传并遇到同名文件时，先把原文件复制到 /backup/<原路径>。",
+    protected_path: "备份文件为只读：/backup 下的移动与删除已禁用",
     test_root_missing: "服务器可达，但根目录不存在",
     test_failed: "连接失败：地址不可达或凭据错误",
 

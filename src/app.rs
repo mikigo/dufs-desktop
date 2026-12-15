@@ -693,6 +693,14 @@ impl App {
         if server.selection.is_empty() {
             return;
         }
+        // Guard the action, not just the button: F2 and the context menu
+        // reach here too, and a failure should be explained rather than
+        // silently ignored.
+        if server.selection_is_protected() || server.cwd_is_protected() {
+            let msg = i18n::t().protected_path;
+            self.set_status(msg, true);
+            return;
+        }
         // Selection is a HashSet; walking `entries` keeps a stable order.
         let mut sources: Vec<RemotePath> = server
             .entries
@@ -1180,10 +1188,9 @@ fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
         state.anchor = state.entries.first().map(|e| e.path.clone());
     }
     if input.key_pressed(Key::Delete)
-        && app
-            .servers
-            .get(app.active)
-            .is_some_and(|s| !s.selection.is_empty())
+        && app.servers.get(app.active).is_some_and(|s| {
+            !s.selection.is_empty() && !s.selection_is_protected()
+        })
     {
         app.dialogs = Dialogs::ConfirmDelete {
             paths: app
@@ -2006,17 +2013,21 @@ fn file_panel(app: &mut App, ui: &mut Ui) {
 
     // Snapshot what the toolbar needs; `app` is mutated by its callbacks, so
     // holding a `&ServerState` across them will not borrow-check.
-    let (upload_enabled, delete_enabled, has_selection, is_readonly) = {
+    let (upload_enabled, delete_enabled, has_selection, is_readonly, protected) = {
         let server = &app.servers[app.active];
+        let protected = server.cwd_is_protected() || server.selection_is_protected();
         (
+            // Uploading into /backup is allowed; it is the existing backups
+            // that must stay put.
             server.allow_upload,
-            server.allow_delete && !server.selection.is_empty(),
+            server.allow_delete && !server.selection.is_empty() && !protected,
             !server.selection.is_empty(),
             server.user.is_some() && !server.allow_upload,
+            protected,
         )
     };
     // Moving needs write access, not delete: dufs gates MOVE behind upload.
-    let move_enabled = upload_enabled && has_selection;
+    let move_enabled = upload_enabled && has_selection && !protected;
 
     let t = i18n::t();
     ui.horizontal(|ui| {
@@ -2418,9 +2429,10 @@ fn file_table(app: &mut App, ui: &mut Ui) -> Vec<(RemotePath, egui::Rect)> {
         let Some(server) = app.servers.get(app.active) else {
             return Vec::new();
         };
+        let protected = server.cwd_is_protected();
         (
-            server.allow_delete,
-            server.allow_upload,
+            server.allow_delete && !protected,
+            server.allow_upload && !protected,
             server.sort,
             server.entries.clone(),
             server.selection.clone(),
@@ -2672,9 +2684,10 @@ fn file_icons(app: &mut App, ui: &mut Ui) -> Vec<(RemotePath, egui::Rect)> {
         let Some(server) = app.servers.get(app.active) else {
             return Vec::new();
         };
+        let protected = server.cwd_is_protected();
         (
-            server.allow_delete,
-            server.allow_upload,
+            server.allow_delete && !protected,
+            server.allow_upload && !protected,
             server.entries.clone(),
             server.selection.clone(),
         )

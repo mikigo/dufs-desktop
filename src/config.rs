@@ -221,6 +221,16 @@ pub fn backup_roots(raw: &[String]) -> Vec<RemotePath> {
     out
 }
 
+/// Paths under the backup root are read-only from the app's point of view.
+///
+/// Backups are the only copy of files the app overwrote, so deleting or
+/// moving them through the same UI that produced them would defeat the
+/// feature. The server may still allow both; this is a client-side guard.
+pub fn is_protected(path: &RemotePath) -> bool {
+    let root = RemotePath::root().join(BACKUP_ROOT);
+    path == &root || path.ancestors().any(|a| a == root)
+}
+
 /// Whether an upload landing on `target` should be backed up first.
 pub fn backup_applies_to(raw: &[String], target: &RemotePath) -> bool {
     if target.is_root() {
@@ -526,6 +536,17 @@ mod tests {
         );
         // The root itself has no name to back up.
         assert!(backup_target(&RemotePath::root(), "s").is_none());
+    }
+
+    #[test]
+    fn the_backup_tree_is_protected() {
+        assert!(is_protected(&RemotePath::parse("/backup")));
+        assert!(is_protected(&RemotePath::parse("/backup/photos/a.txt")));
+        assert!(is_protected(&RemotePath::parse("/backup/deep/x")));
+        // A name that merely starts with the same letters is not protected.
+        assert!(!is_protected(&RemotePath::parse("/backups/a.txt")));
+        assert!(!is_protected(&RemotePath::parse("/photos/a.txt")));
+        assert!(!is_protected(&RemotePath::root()));
     }
 
     #[test]
