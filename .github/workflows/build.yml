@@ -44,7 +44,9 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Test
-        run: cargo test --release --target ${{ matrix.target }}
+        # Serial so a failure names the test and is reproducible; the suite
+        # is fast enough that parallelism buys nothing.
+        run: cargo test --release --target ${{ matrix.target }} -- --test-threads=1
 
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
@@ -115,7 +117,9 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Test
-        run: cargo test --release --target ${{ matrix.target }}
+        # Serial so a failure names the test and is reproducible; the suite
+        # is fast enough that parallelism buys nothing.
+        run: cargo test --release --target ${{ matrix.target }} -- --test-threads=1
 
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
@@ -161,7 +165,9 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Test
-        run: cargo test --release --target ${{ matrix.target }}
+        # Serial so a failure names the test and is reproducible; the suite
+        # is fast enough that parallelism buys nothing.
+        run: cargo test --release --target ${{ matrix.target }} -- --test-threads=1
 
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
