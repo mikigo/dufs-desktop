@@ -32,6 +32,3 @@ dufs-service.bat
 
 # Release packages produced by packaging/*/package.* and the CI release job.
 dist/
-
-# binutils fetched by scripts/setup-toolchain.ps1
-.envxx/toolchains/

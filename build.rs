@@ -1,8 +1,8 @@
 //! Embed the application icon and version metadata into the Windows binary.
 //!
-//! The envxx Rust bundle targets `x86_64-pc-windows-gnu` and ships no
-//! `windres`, so `winresource`/`embed-resource` cannot run, and GNU `ld` will
-//! not accept a raw `.res` file. This script therefore emits the COFF object
+//! The Windows build targets `x86_64-pc-windows-gnu`, whose toolchain ships
+//! no `windres`, so `winresource`/`embed-resource` cannot run, and GNU `ld`
+//! will not accept a raw `.res` file. This script therefore emits the COFF object
 //! itself — a `.rsrc` section plus `ADDR32NB` relocations — which is what
 //! `windres -O coff` produces, minus the external tool.
 //!

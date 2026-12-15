@@ -29,9 +29,9 @@
 | `F5` | 刷新 |
 | `F2` | 移动 / 重命名（输入新名称即重命名，输入路径即移动） |
 | `Delete` | 删除选中项 |
-| `Ctrl` + `A`（macOS 为 `⌘`） | 全选 |
+| `Ctrl` + `A` | 全选 |
 | `Backspace` | 返回上级 |
-| `Ctrl` + 单击（macOS 为 `⌘`） | 切换选中 |
+| `Ctrl` + 单击 | 切换选中 |
 | `Shift` + 单击 | 范围选择 |
 | 拖动 | 框选；`Ctrl`/`Shift` + 拖动追加 |
 | `Esc` | 关闭对话框；取消进行中的框选 |
@@ -49,6 +49,23 @@
 - **Windows**：解压即用，运行时只依赖系统 DLL。
 - **Linux**：`dpkg -i` 安装 deb（注册菜单项与图标），或解压 tar.gz 直接运行。需要 GL（Mesa）、X11 或 Wayland、`xdg-desktop-portal`（文件对话框）、Secret Service（密码记忆），以及中文字体（Noto Sans CJK 或文泉驿）。
 - **macOS**：打开 dmg 拖入「应用程序」。包未签名公证，首次打开需右键「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/dufs-desktop.app`。
+
+## 从源码构建
+
+```sh
+cargo build --release
+```
+
+Windows 的 `x86_64-pc-windows-gnu` 目标有一个前提：`windows-sys` 依赖用
+`#[link(kind = "raw-dylib")]` 声明系统 DLL，rustc 会调用 `dlltool` 生成导入库，
+而 `dlltool` 又需要汇编器 `as`。envxx/rustup 分发的 GNU 工具链只带 `dlltool`
+不带 `as`，因此这三个工具必须能在 PATH 中找到：`as.exe`、`dlltool.exe`、`ld.exe`
+（以及它们依赖的 `libz-1.dll`、`zlib1.dll`、`libzlibwapi.dll`）。
+
+把它们放到 Rust 工具链目录下（例如
+`%USERPROFILE%\.envxx\runtime\rust\<ver>\tools\binutils`）并加入 PATH 即可。
+仓库里的 `build.bat` 会自动把该目录加进构建期间的 PATH；若你的环境已备好
+binutils，直接 `cargo build` 也可以。
 
 ## 配置
 
