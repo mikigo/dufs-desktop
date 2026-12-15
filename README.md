@@ -5,123 +5,140 @@
 <h1 align="center">dufs-desktop</h1>
 
 <p align="center">
-  <strong>dufs 服务器上的文件，像本地文件一样操作。</strong><br>
-  <sub>基于 Rust 与 <a href="https://github.com/emilk/egui">egui</a> 的桌面客户端，面向
-  <a href="https://github.com/sigoden/dufs">dufs</a> 文件服务器。</sub>
+  <strong>Use files on a dufs server as if they were local.</strong><br>
+  <sub>A desktop client built with Rust and <a href="https://github.com/emilk/egui">egui</a>,
+  made for <a href="https://github.com/sigoden/dufs">dufs</a> file servers.</sub>
 </p>
 
-![浅色主题下的文件列表](assets/light.png)
+<p align="center">
+  <a href="README_zh.md">中文</a>
+</p>
 
-## 功能
+![File list in the light theme](assets/light.png)
 
-- **多服务器**：快速切换，每台服务器独立保存当前路径、浏览历史与目录展开状态。
-- **界面语言**：中文 / 英文，设置中切换，默认英文。
-- **浏览**：目录树按需加载；面包屑支持点击跳转和手动输入；列表与图标两种视图；表头排序，目录始终排在文件之前。
-- **选择**：拖动框选（拖到列表边缘自动滚动，拖出可视区域的行保持选中）；`Ctrl`/`Shift` + 拖动追加；单击空白处清空选择；在选中项上右键保留整组选择，删除、移动、下载都作用于全部选中项。
-- **文件操作**：双击打开；另存为、删除（二次确认）、新建文件夹；移动与重命名（一个对话框，输入名称即重命名，输入路径即移动）；上传与拖放（文件夹保持目录结构，可为指定目录开启同名文件自动备份；备份目录 `/backup` 下的文件禁止移动和删除）；递归搜索；目录下载由服务端打包为 zip。
-- **系统集成**：文件交给系统默认程序打开；密码存入系统凭据管理器；文件图标取自系统 shell（Windows）；临时目录可按天数自动清理旧文件。
-- **网络**：HTTP Basic 认证；按服务器配置 TLS 证书校验与系统代理；支持 `--path-prefix` 子路径部署。
+> **Compatibility:** tested against **dufs 0.47**, covering JSON listings, `PUT`,
+> `MKCOL`, `MOVE`, `COPY`, the `?json` directory probe, `?zip` folder archives and
+> Basic auth. Other 0.4x releases are expected to work; older versions are untested.
 
-### 快捷键
+## Features
 
-| 按键 | 动作 |
+- **Multiple servers**: switch instantly; each server keeps its own current folder, history and expanded tree state.
+- **UI language**: English and Chinese, chosen in Settings; English by default.
+- **Browsing**: lazily loaded folder tree; breadcrumbs that can be clicked or typed into; list and icon views; sortable column headers with folders always first.
+- **Selection**: drag to rubber-band select (auto-scrolls at the edges and keeps rows selected once they scroll out of view); `Ctrl`/`Shift` + drag extends; clicking empty space clears; right-clicking an item keeps the whole selection, so delete, move and download act on all of it.
+- **File operations**: double-click to open; save as, delete (with confirmation), new folder; move and rename in one dialog (a name renames, a path moves); upload and drag-and-drop (folders keep their structure, with optional server-side backup of overwritten files in configured folders; files under the `/backup` tree cannot be moved or deleted); recursive search; folder downloads are zipped by the server.
+- **System integration**: files open in their default application; passwords live in the OS credential store; file icons come from the shell on Windows; the staging folder can clean up old files automatically.
+- **Networking**: HTTP Basic auth; per-server TLS verification and proxy settings; `--path-prefix` deployments are supported.
+
+### Keyboard shortcuts
+
+| Key | Action |
 |---|---|
-| `F5` | 刷新 |
-| `F2` | 移动 / 重命名（输入新名称即重命名，输入路径即移动） |
-| `Delete` | 删除选中项 |
-| `Ctrl` + `A` | 全选 |
-| `Backspace` | 返回上级 |
-| `Ctrl` + 单击 | 切换选中 |
-| `Shift` + 单击 | 范围选择 |
-| 拖动 | 框选；`Ctrl`/`Shift` + 拖动追加 |
-| `Esc` | 关闭对话框；取消进行中的框选 |
+| `F5` | Refresh |
+| `F2` | Move / rename (a name renames, a path moves) |
+| `Delete` | Delete the selected items |
+| `Ctrl` + `A` | Select all |
+| `Backspace` | Go to the parent folder |
+| `Ctrl` + click | Toggle selection |
+| `Shift` + click | Select a range |
+| Drag | Rubber-band select; `Ctrl`/`Shift` + drag extends |
+| `Esc` | Close the dialog; cancel a selection drag |
 
-![图标视图](assets/icons.png)
+![Icon view](assets/icons.png)
 
-## 安装
+## Install
 
-到 [Releases](https://github.com/mikigo/dufs-desktop/releases) 页面下载对应平台的包，
-选最新版本（`Latest`），在 `Assets` 里按系统与架构挑选：
+Download the package for your platform from the
+[Releases](https://github.com/mikigo/dufs-desktop/releases) page: pick the latest
+release and choose the file under **Assets** that matches your OS and architecture.
 
-| 平台 | 架构 | 下载哪个文件 |
+| Platform | Architecture | File to download |
 |---|---|---|
-| Windows | x86_64（绝大多数 Intel/AMD） | `dufs-desktop-<ver>-windows-x86_64.zip` |
+| Windows | x86_64 (most Intel/AMD machines) | `dufs-desktop-<ver>-windows-x86_64.zip` |
 | Windows | arm64 | `dufs-desktop-<ver>-windows-aarch64.zip` |
-| Linux | x86_64 | `dufs-desktop_<ver>_amd64.deb` 或 `dufs-desktop-<ver>-linux-x86_64.tar.gz` |
-| Linux | arm64 | `dufs-desktop_<ver>_arm64.deb` 或 `dufs-desktop-<ver>-linux-aarch64.tar.gz` |
-| macOS | Apple 芯片（M1 及以后） | `dufs-desktop-<ver>-macos-aarch64.dmg` |
+| Linux | x86_64 | `dufs-desktop_<ver>_amd64.deb` or `dufs-desktop-<ver>-linux-x86_64.tar.gz` |
+| Linux | arm64 | `dufs-desktop_<ver>_arm64.deb` or `dufs-desktop-<ver>-linux-aarch64.tar.gz` |
+| macOS | Apple silicon (M1 and later) | `dufs-desktop-<ver>-macos-aarch64.dmg` |
 | macOS | Intel | `dufs-desktop-<ver>-macos-x86_64.dmg` |
 
-macOS 的 Release 里也有 `.tar.gz`（内容是同一个 `.app`），不想用 dmg 时可以取它。
+macOS releases also include a `.tar.gz` holding the same `.app`, if you would
+rather not use the dmg.
 
-> 不确定 CPU 架构时：Windows 在「设置 → 系统 → 关于」看「系统类型」；macOS 在
-> 「关于本机」看芯片一栏；Linux 执行 `uname -m`（`x86_64` 或 `aarch64`）。
+> Not sure which architecture you have? On Windows, check **Settings → System →
+> About → System type**. On macOS, look at **About This Mac**. On Linux, run
+> `uname -m` (`x86_64` or `aarch64`).
 
-各平台安装方式：
+Installation per platform:
 
-- **Windows**：解压即用，运行时只依赖系统 DLL。首次运行若被 SmartScreen 拦截，
-  点「更多信息 → 仍要运行」。
-- **Linux**：`sudo dpkg -i dufs-desktop_<ver>_amd64.deb` 安装（注册菜单项与图标），
-  或解压 tar.gz 后直接运行其中的 `dufs-desktop`。需要 GL（Mesa）、X11 或 Wayland、
-  `xdg-desktop-portal`（文件对话框）、Secret Service（密码记忆），以及中文字体
-  （Noto Sans CJK 或文泉驿）。
-- **macOS**：打开 dmg 拖入「应用程序」。包未签名公证，首次打开需右键「打开」，
-  或执行 `xattr -dr com.apple.quarantine /Applications/dufs-desktop.app`。
+- **Windows**: unzip and run. Only system DLLs are required at runtime. If
+  SmartScreen blocks the first launch, choose **More info → Run anyway**.
+- **Linux**: `sudo dpkg -i dufs-desktop_<ver>_amd64.deb` installs it with a menu
+  entry and icon, or unpack the tar.gz and run the `dufs-desktop` binary inside.
+  Requires GL (Mesa), X11 or Wayland, `xdg-desktop-portal` (file dialogs),
+  Secret Service (password storage) and a CJK font (Noto Sans CJK or WenQuanYi)
+  for Chinese text.
+- **macOS**: open the dmg and drag the app into Applications. The bundle is
+  neither signed nor notarised; on first launch, right-click and choose **Open**,
+  or run `xattr -dr com.apple.quarantine /Applications/dufs-desktop.app`.
 
-## 从源码构建
+## Build from source
 
 ```sh
 cargo build --release
 ```
 
-Windows 的 `x86_64-pc-windows-gnu` 目标有一个前提：`windows-sys` 依赖用
-`#[link(kind = "raw-dylib")]` 声明系统 DLL，rustc 会调用 `dlltool` 生成导入库，
-而 `dlltool` 又需要汇编器 `as`。envxx/rustup 分发的 GNU 工具链只带 `dlltool`
-不带 `as`，因此这三个工具必须能在 PATH 中找到：`as.exe`、`dlltool.exe`、`ld.exe`
-（以及它们依赖的 `libz-1.dll`、`zlib1.dll`、`libzlibwapi.dll`）。
+On the Windows `x86_64-pc-windows-gnu` target there is one prerequisite: the
+`windows-sys` crates declare their system DLLs with
+`#[link(kind = "raw-dylib")]`, so rustc generates import libraries by invoking
+`dlltool`, which in turn needs the assembler `as`. The GNU toolchains shipped by
+envxx and rustup include `dlltool` but not `as`, so these must be on `PATH`:
+`as.exe`, `dlltool.exe`, `ld.exe` (plus their runtime dependencies `libz-1.dll`,
+`zlib1.dll` and `libzlibwapi.dll`).
 
-把它们放到 Rust 工具链目录下（例如
-`%USERPROFILE%\.envxx\runtime\rust\<ver>\tools\binutils`）并加入 PATH 即可。
-仓库里的 `build.bat` 会自动把该目录加进构建期间的 PATH；若你的环境已备好
-binutils，直接 `cargo build` 也可以。
+Put them somewhere stable, for example
+`%USERPROFILE%\.envxx\runtime\rust\<ver>\tools\binutils`, and add that folder to
+`PATH`. The repository's `build.bat` adds it for the duration of the build; if
+your environment already has binutils, plain `cargo build` works too.
 
-## 配置
+## Configuration
 
-配置文件位于系统配置目录：
+The config file lives in the platform's config directory:
 
-| 平台 | 路径 |
+| Platform | Path |
 |---|---|
 | Windows | `%APPDATA%\dufs-desktop\config.json` |
 | macOS | `~/Library/Application Support/dufs-desktop/config.json` |
 | Linux | `~/.config/dufs-desktop/config.json` |
 
-也可以通过界面中的「设置」增删服务器。
+Servers can also be added and removed from the **Settings** window.
 
 ```jsonc
 {
   "servers": [
     {
-      "name": "家里的 NAS",          // 留空则显示为 host:port
+      "name": "Home NAS",            // blank shows host:port instead
       "base_url": "http://192.168.1.20:5000",
-      "path_prefix": "",            // dufs --path-prefix，不带斜杠
+      "path_prefix": "",            // dufs --path-prefix, without slashes
       "username": "admin",
-      "save_password": true,        // 密码存于系统凭据管理器，不写入此处
-      "skip_tls_verify": false,     // 自签证书时改为 true
-      "use_proxy": false,           // 局域网服务器应保持 false
+      "save_password": true,        // password goes to the OS credential store
+      "skip_tls_verify": false,     // set true for self-signed certificates
+      "use_proxy": false,           // keep false for LAN servers
       "download_dir": "D:/Downloads/dufs",
-      "upload_backup_dirs": ["/photos", "/folder1"]  // 这些目录下上传同名文件时先服务端备份
+      "upload_backup_dirs": ["/photos", "/folder1"]  // back up overwritten uploads here
     }
   ],
   "ui": {
     "theme": "system",              // system | dark | light
-    "language": "en"                // en | zh，默认 en
+    "language": "en"                // en | zh, defaults to en
   },
-  "temp_dir": "",                   // 双击打开文件的暂存目录；留空为 ~/.dufs-desktop
+  "temp_dir": "",                   // staging folder for opened files; blank is ~/.dufs-desktop
   "temp_cleanup": {
-    "enabled": false,               // 自动删除临时目录中的旧文件（默认关闭）
-    "days": 7                       // 删除多少天前的文件
+    "enabled": false,               // delete old staging files automatically (off by default)
+    "days": 7                       // how many days old a file must be
   }
 }
 ```
 
-自动清理只作用于 `temp_dir` 下的暂存文件，不会触碰下载目录；启动时执行一次，之后每打开一个文件至多每小时再执行一次。`days` 小于 1 时不删除任何文件。
+Automatic cleanup only touches staged files under `temp_dir`; the download
+folder is never affected. It runs once at startup, then at most once an hour as
+files are opened. A `days` value below 1 deletes nothing.
