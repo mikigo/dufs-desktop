@@ -40,15 +40,33 @@
 
 ## 安装
 
-| 平台 | 架构 | 包 |
-|---|---|---|
-| Windows | x86_64 / arm64 | `dufs-desktop-<ver>-windows-<arch>.zip` |
-| Linux | x86_64 / arm64 | `dufs-desktop-<ver>-linux-<arch>.tar.gz`、`dufs-desktop_<ver>_<debarch>.deb` |
-| macOS | arm64 / x86_64 | `dufs-desktop-<ver>-macos-<arch>.dmg` |
+到 [Releases](https://github.com/mikigo/dufs-desktop/releases) 页面下载对应平台的包，
+选最新版本（`Latest`），在 `Assets` 里按系统与架构挑选：
 
-- **Windows**：解压即用，运行时只依赖系统 DLL。
-- **Linux**：`dpkg -i` 安装 deb（注册菜单项与图标），或解压 tar.gz 直接运行。需要 GL（Mesa）、X11 或 Wayland、`xdg-desktop-portal`（文件对话框）、Secret Service（密码记忆），以及中文字体（Noto Sans CJK 或文泉驿）。
-- **macOS**：打开 dmg 拖入「应用程序」。包未签名公证，首次打开需右键「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/dufs-desktop.app`。
+| 平台 | 架构 | 下载哪个文件 |
+|---|---|---|
+| Windows | x86_64（绝大多数 Intel/AMD） | `dufs-desktop-<ver>-windows-x86_64.zip` |
+| Windows | arm64 | `dufs-desktop-<ver>-windows-aarch64.zip` |
+| Linux | x86_64 | `dufs-desktop_<ver>_amd64.deb` 或 `dufs-desktop-<ver>-linux-x86_64.tar.gz` |
+| Linux | arm64 | `dufs-desktop_<ver>_arm64.deb` 或 `dufs-desktop-<ver>-linux-aarch64.tar.gz` |
+| macOS | Apple 芯片（M1 及以后） | `dufs-desktop-<ver>-macos-aarch64.dmg` |
+| macOS | Intel | `dufs-desktop-<ver>-macos-x86_64.dmg` |
+
+macOS 的 Release 里也有 `.tar.gz`（内容是同一个 `.app`），不想用 dmg 时可以取它。
+
+> 不确定 CPU 架构时：Windows 在「设置 → 系统 → 关于」看「系统类型」；macOS 在
+> 「关于本机」看芯片一栏；Linux 执行 `uname -m`（`x86_64` 或 `aarch64`）。
+
+各平台安装方式：
+
+- **Windows**：解压即用，运行时只依赖系统 DLL。首次运行若被 SmartScreen 拦截，
+  点「更多信息 → 仍要运行」。
+- **Linux**：`sudo dpkg -i dufs-desktop_<ver>_amd64.deb` 安装（注册菜单项与图标），
+  或解压 tar.gz 后直接运行其中的 `dufs-desktop`。需要 GL（Mesa）、X11 或 Wayland、
+  `xdg-desktop-portal`（文件对话框）、Secret Service（密码记忆），以及中文字体
+  （Noto Sans CJK 或文泉驿）。
+- **macOS**：打开 dmg 拖入「应用程序」。包未签名公证，首次打开需右键「打开」，
+  或执行 `xattr -dr com.apple.quarantine /Applications/dufs-desktop.app`。
 
 ## 从源码构建
 
