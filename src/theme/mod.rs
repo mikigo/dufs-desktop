@@ -303,6 +303,12 @@ pub fn format_size(bytes: u64) -> String {
 /// LocalTime` on Windows, `localtime_r` elsewhere), so daylight-saving rules
 /// and a `TZ` override behave exactly as they do in every other program.
 pub fn format_mtime(millis: i64) -> String {
+    // dufs never reports a negative mtime. On unix `localtime_r` would happily
+    // turn -1 into 1969-12-31 23:59, so reject it before the conversion and
+    // show the same dash every platform does.
+    if millis < 0 {
+        return "—".into();
+    }
     let Some((y, m, d, hh, mm)) = local_datetime(millis) else {
         return "—".into();
     };
