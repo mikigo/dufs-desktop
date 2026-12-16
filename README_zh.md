@@ -82,12 +82,18 @@ Windows 的 `x86_64-pc-windows-gnu` 目标有一个前提：`windows-sys` 依赖
 `#[link(kind = "raw-dylib")]` 声明系统 DLL，rustc 会调用 `dlltool` 生成导入库，
 而 `dlltool` 又需要汇编器 `as`。envxx/rustup 分发的 GNU 工具链只带 `dlltool`
 不带 `as`，因此这三个工具必须能在 PATH 中找到：`as.exe`、`dlltool.exe`、`ld.exe`
-（以及它们依赖的 `libz-1.dll`、`zlib1.dll`、`libzlibwapi.dll`）。
+（以及它们依赖的 `libz-1.dll`、`zlib1.dll`、`libzlibwapi.dll`、`libintl-8.dll`、
+`libzstd.dll`、`libiconv-2.dll`）。缺少这些依赖时，工具会以 `0xc000007b` 或
+“CreateProcess” 失败，rustc 也可能只报缺少 `*_imports.lib`，看不出真正原因。
+后三个 DLL 在 Git for Windows 的 `C:\Program Files\Git\ucrt64\bin` 下。
 
 把它们放到 Rust 工具链目录下（例如
 `%USERPROFILE%\.envxx\runtime\rust\<ver>\tools\binutils`）并加入 PATH 即可。
-仓库里的 `build.bat` 会自动把该目录加进构建期间的 PATH；若你的环境已备好
-binutils，直接 `cargo build` 也可以。
+仓库里的 `build.bat` 会把该目录（以及提供上述 DLL 的 Git `ucrt64\bin`）加进
+构建期间的 PATH，因此 `build.bat --release` 在 cmd 和 PowerShell 里都能用。
+另一种做法是把 `as.exe`、`dlltool.exe` 和上述 DLL 直接复制进 Rust 工具链自己的
+`bin` 目录（它本来就在 PATH 里），这样直接 `cargo build` 即可；但工具链升级后
+需要重新复制。
 
 ## 配置
 
@@ -118,7 +124,9 @@ binutils，直接 `cargo build` 也可以。
   ],
   "ui": {
     "theme": "system",              // system | dark | light
-    "language": "en"                // en | zh，默认 en
+    "language": "en",               // en | zh，默认 en
+    "view": "list",                 // list | icons
+    "sidebar_width": 240            // 目录树宽度（点），160-480
   },
   "temp_dir": "",                   // 双击打开文件的暂存目录；留空为 ~/.dufs-desktop
   "temp_cleanup": {

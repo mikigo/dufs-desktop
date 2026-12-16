@@ -104,7 +104,7 @@ impl IconCache {
         .on_hover_text(tooltip)
     }
 
-    /// Compact 16pt icon, used by the list view and the folder tree.
+    /// Compact icon, used by the list view and the folder tree.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -112,7 +112,13 @@ impl IconCache {
         is_dir: bool,
         tooltip: &str,
     ) -> egui::Response {
-        self.show_sized(ui, name, is_dir, tooltip, 16.0)
+        self.show_sized(
+            ui,
+            name,
+            is_dir,
+            tooltip,
+            crate::theme::tokens::metric::LIST_ICON,
+        )
     }
 
     fn texture(

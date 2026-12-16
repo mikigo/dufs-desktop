@@ -81,7 +81,7 @@ pub struct Strings {
     pub open: &'static str,
     pub download: &'static str,
     pub download_zip: &'static str,
-    pub copy_path: &'static str,
+    pub copy_link: &'static str,
     pub move_item: &'static str,
     pub move_rename: &'static str,
     pub retry: &'static str,
@@ -232,7 +232,9 @@ pub struct Strings {
     pub backup_dirs_hint: &'static str,
     pub protected_path: &'static str,
     pub test_root_missing: &'static str,
-    pub test_failed: &'static str,
+    /// Prefix for a failed connection test; `{0}` is the client's error.
+    pub test_failed_prefix: &'static str,
+    pub testing_connection: &'static str,
 
     // ---- errors ----
     pub err_not_connected: &'static str,
@@ -307,10 +309,10 @@ impl Strings {
         }
     }
 
-    pub fn copied_path(&self, path: &str) -> String {
+    pub fn copied_link(&self, url: &str) -> String {
         match lang() {
-            Lang::En => format!("Copied path {path}"),
-            Lang::Zh => format!("已复制路径 {path}"),
+            Lang::En => format!("Link copied {url}"),
+            Lang::Zh => format!("已复制链接 {url}"),
         }
     }
 
@@ -470,6 +472,11 @@ impl Strings {
         }
     }
 
+    /// A connection test failed; `e` is the error the client produced.
+    pub fn test_failed(&self, e: &str) -> String {
+        self.test_failed_prefix.replace("{0}", e)
+    }
+
     pub fn backup_failed(&self, path: &str, e: &str) -> String {
         match lang() {
             Lang::En => format!("Backup to {path} failed, upload aborted: {e}"),
@@ -512,7 +519,7 @@ pub static EN: Strings = Strings {
     open: "Open",
     download: "Download",
     download_zip: "Download as ZIP",
-    copy_path: "Copy path",
+    copy_link: "Copy link",
     move_item: "Move",
     move_rename: "Move / Rename",
     retry: "Retry",
@@ -651,7 +658,8 @@ pub static EN: Strings = Strings {
     backup_dirs_hint: "One folder per line. When an upload would overwrite an existing file under one of them, the old file is copied to /backup/<path> first.",
     protected_path: "Backup files are read-only: move and delete are disabled under /backup",
     test_root_missing: "Server reachable, but the root folder does not exist",
-    test_failed: "Connection failed: address unreachable or credentials wrong",
+    test_failed_prefix: "Connection failed: {0}",
+    testing_connection: "Testing connection…",
 
     err_not_connected: "Not connected",
     err_cancelled: "Cancelled",
@@ -674,7 +682,7 @@ pub static ZH: Strings = Strings {
     open: "打开",
     download: "下载",
     download_zip: "下载为 ZIP",
-    copy_path: "复制路径",
+    copy_link: "复制链接",
     move_item: "移动",
     move_rename: "移动 / 重命名",
     retry: "重试",
@@ -813,7 +821,8 @@ pub static ZH: Strings = Strings {
     backup_dirs_hint: "每行一个目录。在这些目录下上传并遇到同名文件时，先把原文件复制到 /backup/<原路径>。",
     protected_path: "备份文件为只读：/backup 下的移动与删除已禁用",
     test_root_missing: "服务器可达，但根目录不存在",
-    test_failed: "连接失败：地址不可达或凭据错误",
+    test_failed_prefix: "连接失败：{0}",
+    testing_connection: "正在测试连接…",
 
     err_not_connected: "未连接",
     err_cancelled: "已取消",
@@ -875,6 +884,7 @@ mod tests {
             assert!(!s.n_exist(1).is_empty());
             assert!(!s.remember_password().is_empty());
             assert!(!s.connect_ok(true, false, true).is_empty());
+            assert!(!s.test_failed("e").is_empty());
             assert!(!s.type_label_suffix("pdf").is_empty());
             assert!(!s.upload_done("a").is_empty());
             assert!(!s.upload_done_backed_up("a", "/backup/a").is_empty());

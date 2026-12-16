@@ -35,6 +35,15 @@ pub enum Cmd {
     Disconnect {
         server: usize,
     },
+    /// Probe a server without touching the connected client pool.
+    ///
+    /// The settings dialog's "test connection" button sends this instead of
+    /// blocking the UI thread on a request: the answer arrives as
+    /// [`Ev::TestResult`] like every other network result.
+    TestConnection {
+        config: ServerConfig,
+        credentials: Option<Credentials>,
+    },
     List {
         server: usize,
         req: ReqId,
@@ -109,6 +118,10 @@ fn backup_decision(backup_dirs: &[String], remote: &RemotePath) -> Option<Remote
 }
 
 pub enum Ev {
+    /// Result of [`Cmd::TestConnection`].
+    TestResult {
+        result: Result<Listing, ApiError>,
+    },
     Connected {
         server: usize,
         result: Result<ConnectedInfo, ApiError>,
@@ -380,9 +393,36 @@ fn dispatch_loop(
                     flag.store(true, Ordering::Relaxed);
                 }
             }
+            Cmd::TestConnection {
+                config,
+                credentials,
+            } => {
+                // Spawned rather than run inline: a server that is slow to
+                // answer must not delay the listing and search commands this
+                // thread also dispatches.
+                let ev_tx = ev_tx.clone();
+                rt.spawn(async move {
+                    let result = probe(config, credentials).await;
+                    let _ = ev_tx.send(Ev::TestResult { result });
+                });
+            }
             simple => rt.block_on(handle_simple(simple, ev_tx, clients)),
         }
     }
+}
+
+/// One-off connectivity probe for the settings dialog.
+async fn probe(
+    config: ServerConfig,
+    credentials: Option<Credentials>,
+) -> Result<Listing, ApiError> {
+    let client = Client::new(
+        config.api_base(),
+        credentials,
+        config.use_proxy,
+        config.skip_tls_verify,
+    )?;
+    client.list(&RemotePath::root()).await
 }
 
 /// Common transfer plumbing: permit, progress callback, cancel bookkeeping.
@@ -565,25 +605,31 @@ async fn handle_simple(cmd: Cmd, ev_tx: Sender<Ev>, clients: ClientMap) {
                 return;
             };
 
-            // Report a taken destination before anything is overwritten:
+            // Report taken destinations before anything is overwritten:
             // dufs's MOVE replaces silently. A destination that is an existing
             // *directory* is not a collision (moving into a folder is normal);
             // only an existing file at the target path is.
+            //
+            // Every collision is collected before returning: the confirmation
+            // dialog lists them, and reporting only the first would understate
+            // a batch move.
             if !overwrite {
+                let mut taken: Vec<String> = Vec::new();
                 for (from, to) in &pairs {
                     if from == to {
                         continue;
                     }
-                    let exists = matches!(client.exists(to, false).await, Ok(true));
-                    if exists {
-                        let taken = vec![to.name().unwrap_or_default().to_owned()];
-                        let _ = ev_tx.send(Ev::MoveConflict {
-                            server,
-                            pairs: pairs.clone(),
-                            taken,
-                        });
-                        return;
+                    if matches!(client.exists(to, false).await, Ok(true)) {
+                        taken.push(to.name().unwrap_or_default().to_owned());
                     }
+                }
+                if !taken.is_empty() {
+                    let _ = ev_tx.send(Ev::MoveConflict {
+                        server,
+                        pairs: pairs.clone(),
+                        taken,
+                    });
+                    return;
                 }
             }
 
@@ -635,6 +681,7 @@ async fn handle_simple(cmd: Cmd, ev_tx: Sender<Ev>, clients: ClientMap) {
         Cmd::Upload { .. }
         | Cmd::Download { .. }
         | Cmd::Cancel { .. }
+        | Cmd::TestConnection { .. }
         | Cmd::Shutdown => {}
     }
 }

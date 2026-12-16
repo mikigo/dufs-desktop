@@ -80,7 +80,10 @@ fn build(p: &Palette, dark: bool) -> Visuals {
     // Selection: a tint behind the content plus an accent ring, instead of
     // egui's saturated blue that swallows the text.
     v.selection.bg_fill = p.bg_selected;
-    v.selection.stroke = Stroke::new(1.0, p.accent);
+    // A calm tint only, so no ring is drawn. The colour still matters:
+    // egui_extras paints selected table text with `selection.stroke.color`,
+    // and a transparent one made the selected file name invisible.
+    v.selection.stroke = Stroke::new(0.0, p.text);
 
     v.widgets = widgets(p, dark);
     v.table = table(p, dark);
@@ -94,14 +97,16 @@ fn build(p: &Palette, dark: bool) -> Visuals {
 
 fn widgets(p: &Palette, dark: bool) -> Widgets {
     let line = p.line(dark);
-    let hairline = stroke(p, dark, hairline_alpha(dark));
+    // Separators and panel outlines need to be visible; the hairline is kept
+    // for table rules, which sit on a white surface.
+    let divider = Stroke::new(1.0, line);
 
     Widgets {
         // Static text and separators.
         noninteractive: WidgetVisuals {
             bg_fill: Color32::TRANSPARENT,
             weak_bg_fill: Color32::TRANSPARENT,
-            bg_stroke: hairline,
+            bg_stroke: divider,
             corner_radius: CornerRadius::same(radius::CONTROL),
             fg_stroke: Stroke::new(1.0, p.text_faint),
             expansion: 0.0,
@@ -155,28 +160,13 @@ fn table(p: &Palette, dark: bool) -> TableStyle {
         outer_stroke: Stroke::NONE,
         corner_radius: CornerRadius::same(0),
         header_stroke: Stroke::new(1.0, p.line(dark)),
-        row_stroke: stroke(p, dark, hairline_alpha(dark)),
+        // One hairline per row, and no alternating fill: the stripes made the
+        // empty part of the name column the loudest thing on screen.
+        row_stroke: Stroke::new(1.0, p.hairline(dark)),
         // No vertical rules: a file table reads better with rows only.
         column_stroke: Stroke::NONE,
-        cell_margin: egui::Margin::symmetric(8, 0),
+        cell_margin: egui::Margin::symmetric(12, 0),
         resize_stroke: None,
-    }
-}
-
-fn hairline_alpha(dark: bool) -> f32 {
-    // Row rules: visible enough to guide the eye across a wide table, faint
-    // enough not to compete with the names.
-    if dark { 0.06 } else { 1.0 }
-}
-
-fn stroke(p: &Palette, dark: bool, alpha: f32) -> Stroke {
-    if dark {
-        Stroke::new(
-            1.0,
-            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, (alpha * 255.0) as u8),
-        )
-    } else {
-        Stroke::new(1.0, p.border_hairline)
     }
 }
 
@@ -208,7 +198,10 @@ mod tests {
     fn selection_is_a_tint_not_a_solid_accent() {
         for (v, p) in [(light(), Palette::LIGHT), (dark(), Palette::DARK)] {
             assert_eq!(v.selection.bg_fill, p.bg_selected);
-            assert_eq!(v.selection.stroke.color, p.accent);
+            // No ring (width 0), but a real colour: egui_extras uses it as
+            // the text colour of selected table cells.
+            assert_eq!(v.selection.stroke.width, 0.0);
+            assert_eq!(v.selection.stroke.color, p.text);
             // The tint must be tell apart from the hover fill.
             assert_ne!(v.selection.bg_fill, v.widgets.hovered.bg_fill);
         }

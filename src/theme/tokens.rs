@@ -5,10 +5,8 @@
 //! widgets we do not touch (menus, tooltips, scroll bars). Everything visual
 //! is expressed here and mapped onto [`egui::Visuals`] in `visuals.rs`.
 //!
-//! The full scale is declared up front, so several constants are not read
-//! yet: rows, tiles and the settings layout consume them in later passes.
-//! Keeping one complete table beats sprinkling definitions through the UI.
-#![allow(dead_code)]
+//! The scale below is the full set the app consumes: every constant here has
+//! a call site, so a value cannot drift between the table and the widgets.
 
 use eframe::egui::Color32;
 
@@ -42,8 +40,6 @@ pub struct Palette {
     pub border_hairline: Color32,
     /// Brand accent: focus rings, selected outlines, progress.
     pub accent: Color32,
-    /// Accent used as a fill behind selected content.
-    pub accent_subtle: Color32,
     /// Destructive actions and errors.
     pub danger: Color32,
     /// Completed transfers.
@@ -53,25 +49,25 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// Light theme: a neutral white canvas so file icons and names are the
-    /// only saturated things on screen.
+    /// Light theme: white content on a faintly tinted chrome, the way Vercel's
+    /// light surfaces separate without a hard border. Text is the warm-near-
+    /// black from the same system, never pure black.
     pub const LIGHT: Self = Self {
         bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-        bg_panel: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+        bg_panel: Color32::from_rgb(0xF7, 0xF8, 0xF8),
         bg_elevated: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-        bg_sunken: Color32::from_rgb(0xF4, 0xF4, 0xF5),
-        bg_hover: Color32::from_rgb(0xF2, 0xF2, 0xF3),
-        bg_selected: Color32::from_rgb(0xEE, 0xF0, 0xFD),
-        text: Color32::from_rgb(0x17, 0x17, 0x17),
-        text_muted: Color32::from_rgb(0x6B, 0x6B, 0x6B),
-        text_faint: Color32::from_rgb(0x90, 0x90, 0x90),
-        border: Color32::from_rgb(0xEB, 0xEB, 0xEB),
-        border_hairline: Color32::from_rgb(0xF2, 0xF2, 0xF2),
+        bg_sunken: Color32::from_rgb(0xF4, 0xF5, 0xF7),
+        bg_hover: Color32::from_rgb(0xF1, 0xF2, 0xF4),
+        bg_selected: Color32::from_rgb(0xEA, 0xED, 0xFB),
+        text: Color32::from_rgb(0x1A, 0x1C, 0x1E),
+        text_muted: Color32::from_rgb(0x64, 0x6A, 0x73),
+        text_faint: Color32::from_rgb(0x9A, 0xA1, 0xAA),
+        border: Color32::from_rgb(0xE4, 0xE7, 0xEB),
+        border_hairline: Color32::from_rgb(0xF0, 0xF2, 0xF4),
         accent: Color32::from_rgb(0x5E, 0x6A, 0xD2),
-        accent_subtle: Color32::from_rgb(0xEE, 0xF0, 0xFD),
-        danger: Color32::from_rgb(0xB5, 0x33, 0x33),
-        success: Color32::from_rgb(0x27, 0xA6, 0x44),
-        warn: Color32::from_rgb(0xB7, 0x79, 0x1F),
+        danger: Color32::from_rgb(0xC0, 0x36, 0x2C),
+        success: Color32::from_rgb(0x1F, 0x8A, 0x4C),
+        warn: Color32::from_rgb(0xB0, 0x74, 0x19),
     };
 
     /// Dark theme: layered luminance instead of shadows, which are nearly
@@ -80,16 +76,15 @@ impl Palette {
         bg: Color32::from_rgb(0x08, 0x09, 0x0A),
         bg_panel: Color32::from_rgb(0x0F, 0x10, 0x11),
         bg_elevated: Color32::from_rgb(0x19, 0x1A, 0x1B),
-        bg_sunken: Color32::from_rgb(0x12, 0x13, 0x15),
-        bg_hover: Color32::from_rgb(0x1A, 0x1B, 0x1E),
-        bg_selected: Color32::from_rgb(0x20, 0x22, 0x3A),
+        bg_sunken: Color32::from_rgb(0x13, 0x14, 0x16),
+        bg_hover: Color32::from_rgb(0x1B, 0x1C, 0x1F),
+        bg_selected: Color32::from_rgb(0x23, 0x25, 0x46),
         text: Color32::from_rgb(0xF7, 0xF8, 0xF8),
         text_muted: Color32::from_rgb(0x8A, 0x8F, 0x98),
         text_faint: Color32::from_rgb(0x62, 0x66, 0x6D),
-        border: Color32::from_rgb(0x14, 0x14, 0x14),
-        border_hairline: Color32::from_rgb(0x0D, 0x0D, 0x0D),
+        border: Color32::from_rgb(0x23, 0x25, 0x2A),
+        border_hairline: Color32::from_rgb(0x18, 0x19, 0x1A),
         accent: Color32::from_rgb(0x71, 0x70, 0xFF),
-        accent_subtle: Color32::from_rgb(0x11, 0x11, 0x26),
         danger: Color32::from_rgb(0xFF, 0x63, 0x63),
         success: Color32::from_rgb(0x5F, 0xC9, 0x92),
         warn: Color32::from_rgb(0xFF, 0xBC, 0x33),
@@ -122,15 +117,14 @@ pub mod space {
     pub const SM: f32 = 8.0;
     pub const MD: f32 = 12.0;
     pub const LG: f32 = 16.0;
-    pub const XL: f32 = 24.0;
 }
 
 /// Corner radii, matching the reference design systems' scale.
 pub mod radius {
     /// Inputs and small controls.
-    pub const CONTROL: u8 = 4;
+    pub const CONTROL: u8 = 6;
     /// Cards, icon tiles.
-    pub const CARD: u8 = 6;
+    pub const CARD: u8 = 8;
     /// Dialogs and popups.
     pub const DIALOG: u8 = 8;
     /// The OS window frame.
@@ -139,31 +133,54 @@ pub mod radius {
 
 /// Type scale in points.
 pub mod font {
-    pub const CAPTION: f32 = 11.0;
+    pub const CAPTION: f32 = 12.0;
     pub const BODY: f32 = 13.0;
     pub const SUBHEAD: f32 = 15.0;
     pub const TITLE: f32 = 17.0;
+    /// Dates and sizes: metadata reads as technical data.
+    pub const MONO: f32 = 12.0;
 }
 
 /// Fixed metrics shared by the widgets that build the chrome.
 pub mod metric {
-    /// Height of the main toolbar.
-    pub const TOOLBAR_H: f32 = 40.0;
-    /// Height of the secondary (file actions) toolbar.
-    pub const ACTION_BAR_H: f32 = 36.0;
+    /// Height of the main toolbar and the file-action bar.
+    pub const TOOLBAR_H: f32 = 48.0;
+    /// Deliberately lower than the main toolbar: two 44pt bars stacked read as
+    /// one heavy block of chrome.
+    pub const ACTION_H: f32 = 36.0;
+    /// Height of an input, button or combo box inside those bars.
+    pub const CONTROL_H: f32 = 30.0;
     /// Status bar height.
-    pub const STATUS_H: f32 = 28.0;
-    /// File table row height.
-    pub const ROW_H: f32 = 28.0;
-    /// Table header height.
-    pub const HEADER_H: f32 = 26.0;
-    /// Sidebar default width.
+    pub const STATUS_H: f32 = 26.0;
+    /// Sidebar width: the built-in default and the range a drag may reach.
     pub const SIDEBAR_W: f32 = 240.0;
+    pub const SIDEBAR_MIN: f32 = 160.0;
+    pub const SIDEBAR_MAX: f32 = 480.0;
     /// Tree indent per level.
     pub const TREE_INDENT: f32 = 16.0;
-    /// Icon-view tile.
-    pub const TILE_W: f32 = 108.0;
-    pub const TILE_H: f32 = 134.0;
+    /// Height of one folder-tree row.
+    pub const TREE_ROW_H: f32 = 28.0;
+    /// File table row height.
+    pub const ROW_H: f32 = 30.0;
+    /// Table header height.
+    pub const HEADER_H: f32 = 30.0;
+    /// Name column floor; the column takes the remaining width.
+    pub const COL_NAME_MIN_W: f32 = 160.0;
+    /// Fixed trailing columns: modified time, type, size.
+    pub const COL_MTIME_W: f32 = 140.0;
+    pub const COL_TYPE_W: f32 = 150.0;
+    pub const COL_SIZE_W: f32 = 96.0;
+    /// Search box in the top bar.
+    pub const SEARCH_W: f32 = 200.0;
+    /// Settings window: outer width, fixed body height, sidebar and its rows.
+    pub const SETTINGS_W: f32 = 720.0;
+    pub const SETTINGS_BODY_H: f32 = 420.0;
+    pub const SETTINGS_SIDEBAR_W: f32 = 148.0;
+    pub const SETTINGS_TAB_H: f32 = 30.0;
+    /// Icon-view tile floor: columns widen from here to fill the pane.
+    pub const TILE_W: f32 = 112.0;
+    /// Tile plus the two-line name area below it.
+    pub const TILE_H: f32 = 112.0;
     /// Icon drawn inside a tile.
     pub const TILE_ICON: f32 = 48.0;
     /// Icon size in lists and the tree.

@@ -1,6 +1,6 @@
 [package]
 name = "dufs-desktop"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.95"
 description = "A desktop file manager for dufs servers"
@@ -51,7 +51,15 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_Foundation",
+    # Local-time conversion for the modified-time column.
+    "Win32_System_Time",
 ] }
+
+# Local time on unix. std exposes no local-time API, and hand-rolling the
+# timezone database is not worth it for one column; `localtime_r` is the same
+# call the OS's own tools use.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # TLS backend, per platform:
 # - Windows: SChannel, via the system TLS API. No C toolchain needed.

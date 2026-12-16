@@ -261,6 +261,20 @@ impl ServerConfig {
         format!("{}::{}", self.base_url, self.username)
     }
 
+    /// Public URL for a file or folder, for "copy link".
+    ///
+    /// Same shape the client itself requests: the path prefix is already part
+    /// of [`Self::api_base`], and every segment is percent-encoded. Folders
+    /// keep the trailing slash dufs expects when it renders an index.
+    pub fn link_for(&self, path: &RemotePath, is_dir: bool) -> String {
+        let base = self.api_base();
+        if is_dir {
+            format!("{base}{}", path.to_url_path())
+        } else {
+            format!("{base}{}", path.to_file_url_path())
+        }
+    }
+
     /// Name shown in the picker and the tree root: the user's alias when set,
     /// otherwise `host[:port]` parsed from the address.
     pub fn display_name(&self) -> String {
@@ -380,6 +394,34 @@ mod tests {
         assert_eq!(server("files").api_base(), "http://host:5000/files");
         // Users will paste prefixes with slashes; normalise rather than fail.
         assert_eq!(server("/files/").api_base(), "http://host:5000/files");
+    }
+
+    #[test]
+    fn link_for_is_a_pasteable_url() {
+        let mut s = server("files");
+        s.base_url = "https://host:5000/".into();
+        // The prefix is part of the URL and the path is percent-encoded, so the
+        // link works in a browser exactly as the client requests it.
+        assert_eq!(
+            s.link_for(&RemotePath::parse("/photos/中文 1.jpg"), false),
+            "https://host:5000/files/photos/%E4%B8%AD%E6%96%87%201.jpg"
+        );
+        // Folders keep the trailing slash dufs expects for its index page.
+        assert_eq!(
+            s.link_for(&RemotePath::parse("/photos"), true),
+            "https://host:5000/files/photos/"
+        );
+        assert_eq!(
+            s.link_for(&RemotePath::root(), true),
+            "https://host:5000/files/"
+        );
+        // Without a prefix the base is used as-is.
+        let mut plain = server("");
+        plain.base_url = "http://192.168.1.20:5000".into();
+        assert_eq!(
+            plain.link_for(&RemotePath::parse("/a.txt"), false),
+            "http://192.168.1.20:5000/a.txt"
+        );
     }
 
     #[test]

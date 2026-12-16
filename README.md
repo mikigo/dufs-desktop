@@ -93,12 +93,19 @@ On the Windows `x86_64-pc-windows-gnu` target there is one prerequisite: the
 `dlltool`, which in turn needs the assembler `as`. The GNU toolchains shipped by
 envxx and rustup include `dlltool` but not `as`, so these must be on `PATH`:
 `as.exe`, `dlltool.exe`, `ld.exe` (plus their runtime dependencies `libz-1.dll`,
-`zlib1.dll` and `libzlibwapi.dll`).
+`zlib1.dll`, `libzlibwapi.dll`, `libintl-8.dll`, `libzstd.dll` and
+`libiconv-2.dll`). Without those, the tools fail with `0xc000007b`,
+"CreateProcess", or a missing `*_imports.lib` instead of the real cause. Git for
+Windows ships the last three under `C:\Program Files\Git\ucrt64\bin`.
 
 Put them somewhere stable, for example
 `%USERPROFILE%\.envxx\runtime\rust\<ver>\tools\binutils`, and add that folder to
-`PATH`. The repository's `build.bat` adds it for the duration of the build; if
-your environment already has binutils, plain `cargo build` works too.
+`PATH`. The repository's `build.bat` adds it (and Git's `ucrt64\bin` for the
+DLLs) for the duration of the build, so `build.bat --release` works from both
+cmd and PowerShell. Alternatively copy `as.exe`, `dlltool.exe` and the DLLs
+above into the Rust toolchain's own `bin` directory, which is already on
+`PATH`: plain `cargo build` then needs no extra setup. That copy does not
+survive a toolchain upgrade.
 
 ## Configuration
 
@@ -129,7 +136,9 @@ Servers can also be added and removed from the **Settings** window.
   ],
   "ui": {
     "theme": "system",              // system | dark | light
-    "language": "en"                // en | zh, defaults to en
+    "language": "en",               // en | zh, defaults to en
+    "view": "list",                 // list | icons
+    "sidebar_width": 240            // folder-tree width in points, 160-480
   },
   "temp_dir": "",                   // staging folder for opened files; blank is ~/.dufs-desktop
   "temp_cleanup": {

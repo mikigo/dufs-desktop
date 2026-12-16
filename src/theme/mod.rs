@@ -202,7 +202,7 @@ fn text_styles() -> std::collections::BTreeMap<egui::TextStyle, egui::FontId> {
     );
     map.insert(
         TextStyle::Monospace,
-        FontId::new(tokens::font::BODY, FontFamily::Monospace),
+        FontId::new(tokens::font::MONO, FontFamily::Monospace),
     );
     map.insert(
         TextStyle::Heading,
@@ -220,15 +220,22 @@ pub fn install_style(ctx: &egui::Context) {
         style.text_styles = text_styles();
 
         let s = &mut style.spacing;
-        s.item_spacing = egui::vec2(tokens::space::SM, tokens::space::XS);
+        s.item_spacing = egui::vec2(tokens::space::SM, 6.0);
         s.button_padding = egui::vec2(tokens::space::SM, tokens::space::XS);
-        s.interact_size.y = 26.0;
+        s.interact_size.y = tokens::metric::CONTROL_H;
         s.menu_margin = egui::Margin::same(6);
         // Dialogs and popups: the same padding as the settings window so a
         // modal and a settings pane do not look like two different apps.
         s.window_margin = egui::Margin::same(tokens::space::LG as i8);
         s.indent = tokens::metric::TREE_INDENT;
         s.scroll = egui::style::ScrollStyle::solid();
+        // A thinner, inset scrollbar reads as part of the surface rather than
+        // a hardware widget bolted to the edge.
+        s.scroll.bar_width = 10.0;
+        s.scroll.bar_inner_margin = 2.0;
+        // Overlay the bar instead of reserving a track: the file list keeps
+        // its full width and the edge stays quiet.
+        s.scroll.floating = true;
 
         visuals::apply(style);
     });
@@ -289,27 +296,89 @@ pub fn format_size(bytes: u64) -> String {
     humansize::format_size(bytes, humansize::BINARY).to_string()
 }
 
-/// dufs reports mtime as epoch milliseconds; show local time like Explorer.
+/// dufs reports mtime as epoch milliseconds; show it in the machine's local
+/// time, the way a file manager does.
+///
+/// The timezone conversion is delegated to the OS (`SystemTimeToTzSpecific-
+/// LocalTime` on Windows, `localtime_r` elsewhere), so daylight-saving rules
+/// and a `TZ` override behave exactly as they do in every other program.
 pub fn format_mtime(millis: i64) -> String {
-    use std::time::{Duration, UNIX_EPOCH};
-    let Ok(dur) = u64::try_from(millis) else {
+    let Some((y, m, d, hh, mm)) = local_datetime(millis) else {
         return "—".into();
     };
-    let when = UNIX_EPOCH + Duration::from_millis(dur);
-    // No timezone crate in the dependency list: a plain UTC timestamp is
-    // unambiguous, and adding a date library is not worth it for a column.
-    let secs = when
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let days = secs / 86_400;
+    format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}")
+}
+
+/// Broken-down local time: `(year, month, day, hour, minute)`.
+#[cfg(target_os = "windows")]
+fn local_datetime(millis: i64) -> Option<(i64, u32, u32, u32, u32)> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+
+    /// 100 ns ticks between 1601-01-01 and 1970-01-01.
+    const EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+
+    let secs = u64::try_from(millis.div_euclid(1000)).ok()?;
+    let ticks = secs.checked_mul(10_000_000)?.checked_add(EPOCH_TICKS)?;
+    let file_time = FILETIME {
+        dwLowDateTime: (ticks & 0xFFFF_FFFF) as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    // SAFETY: both out-parameters are stack values of the right type, and the
+    // time-zone argument may be null to mean "the zone this machine is in".
+    let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    if unsafe { FileTimeToSystemTime(&file_time, &mut utc) } == 0 {
+        return None;
+    }
+    let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    if unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) } == 0 {
+        return None;
+    }
+    Some((
+        i64::from(local.wYear),
+        u32::from(local.wMonth),
+        u32::from(local.wDay),
+        u32::from(local.wHour),
+        u32::from(local.wMinute),
+    ))
+}
+
+/// Broken-down local time: `(year, month, day, hour, minute)`.
+#[cfg(unix)]
+fn local_datetime(millis: i64) -> Option<(i64, u32, u32, u32, u32)> {
+    // Whole seconds; `div_euclid` keeps pre-1970 values on the right day.
+    let secs: libc::time_t = millis.div_euclid(1000).try_into().ok()?;
+    // SAFETY: `tm` is a valid, properly aligned `libc::tm` that we own, and
+    // `localtime_r` writes into it.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ok = unsafe { libc::localtime_r(&secs, &mut tm) };
+    if ok.is_null() {
+        return None;
+    }
+    Some((
+        i64::from(tm.tm_year) + 1900,
+        (tm.tm_mon + 1) as u32,
+        tm.tm_mday as u32,
+        tm.tm_hour as u32,
+        tm.tm_min as u32,
+    ))
+}
+
+/// Platforms without a local-time API: UTC is the best available answer.
+#[cfg(not(any(target_os = "windows", unix)))]
+fn local_datetime(millis: i64) -> Option<(i64, u32, u32, u32, u32)> {
+    utc_datetime(millis)
+}
+
+/// UTC breakdown of epoch milliseconds. Used by the tests that pin the
+/// conversion, and by platforms without a local-time API.
+#[cfg_attr(not(test), allow(dead_code))]
+fn utc_datetime(millis: i64) -> Option<(i64, u32, u32, u32, u32)> {
+    let secs = u64::try_from(millis.div_euclid(1000)).ok()?;
+    let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
-    let (y, m, d) = civil_from_days(days as i64);
-    format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02}",
-        rem / 3600,
-        (rem % 3600) / 60
-    )
+    let (y, m, d) = civil_from_days(days);
+    Some((y, m, d, (rem / 3600) as u32, ((rem % 3600) / 60) as u32))
 }
 
 /// Howard Hinnant's days-to-civil algorithm. Avoids a date-time dependency.
@@ -337,8 +406,33 @@ mod tests {
     }
 
     #[test]
-    fn formats_mtime_from_millis() {
-        assert_eq!(format_mtime(1_796_971_207_578), "2026-12-11 06:40");
+    fn formats_mtime_in_local_time() {
+        let millis = 1_796_971_207_578;
+        // The machine's timezone is not fixed, so compare against the same
+        // OS conversion instead of a hard-coded wall clock.
+        let (y, m, d, hh, mm) = local_datetime(millis).expect("local time");
+        assert_eq!(
+            format_mtime(millis),
+            format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}")
+        );
+        // The column is fixed-width and sorts lexicographically.
+        let text = format_mtime(millis);
+        assert_eq!(text.len(), 16, "{text}");
+        for (i, c) in text.chars().enumerate() {
+            let ok = match i {
+                4 | 7 => c == '-',
+                10 => c == ' ',
+                13 => c == ':',
+                _ => c.is_ascii_digit(),
+            };
+            assert!(ok, "unexpected character {c:?} at {i} in {text}");
+        }
+    }
+
+    #[test]
+    fn utc_breakdown_matches_known_values() {
+        assert_eq!(utc_datetime(1_796_971_207_578), Some((2026, 12, 11, 6, 40)));
+        assert_eq!(utc_datetime(-1), None);
     }
 
     #[test]

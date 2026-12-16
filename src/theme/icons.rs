@@ -13,6 +13,8 @@
 
 use eframe::egui::{self, Color32, Pos2, Rect, Response, Sense, Stroke, Vec2};
 
+use crate::theme::tokens;
+
 /// Every icon the UI uses.
 ///
 /// A few variants are reserved for upcoming surfaces (settings close button,
@@ -236,70 +238,99 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, enabled: bool, tooltip: &str) 
     }
 }
 
-/// A button with an icon followed by a label.
-pub fn icon_text_button(
+/// How a toolbar button is emphasised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// The default: quiet text, tinted hover.
+    Normal,
+    /// Destructive actions.
+    Danger,
+}
+
+/// A toolbar button: icon plus label, one visual language for the whole app.
+///
+/// Buttons stay flat until hovered (Linear's "subtle button" idea). A
+/// permanent fill is avoided on purpose: in a toolbar it reads as a toggled
+/// or "currently active" control rather than as a plain action.
+pub fn toolbar_button(
     ui: &mut egui::Ui,
     icon: Icon,
     label: &str,
     enabled: bool,
     tooltip: &str,
+    tone: Tone,
 ) -> Response {
     let p = theme_palette(ui);
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        font,
-        if enabled { p.text } else { p.text_faint },
-    );
+    let color = match (enabled, tone) {
+        (false, _) => p.text_faint,
+        (true, Tone::Danger) => p.danger,
+        (true, Tone::Normal) => p.text_muted,
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), color);
+
     let pad_x = 10.0;
-    let pad_y = 5.0;
     let gap = 6.0;
     let icon_side = 16.0;
     let size = Vec2::new(
         pad_x * 2.0 + icon_side + gap + galley.size().x,
-        galley.size().y.max(icon_side) + pad_y * 2.0,
+        tokens::metric::CONTROL_H - 2.0,
     );
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let visuals = ui.style().interact(&resp);
+    let hovered = enabled && resp.hovered();
 
-    let bg = if enabled && resp.hovered() {
-        visuals.bg_fill
-    } else {
-        p.bg_panel
+    let bg = match (enabled, tone) {
+        (false, _) => egui::Color32::TRANSPARENT,
+        (true, Tone::Danger) if hovered => p.danger.gamma_multiply(0.10),
+        (true, _) if hovered => p.bg_hover,
+        _ => egui::Color32::TRANSPARENT,
     };
-    if enabled && resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(4), visuals.bg_fill);
+    if bg != egui::Color32::TRANSPARENT {
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(tokens::radius::CONTROL),
+            bg,
+        );
     }
-
-    let color = if !enabled {
-        p.text_faint
-    } else {
-        p.text
-    };
     let icon_rect = Rect::from_min_size(
         Pos2::new(rect.left() + pad_x, rect.center().y - icon_side / 2.0),
         Vec2::splat(icon_side),
     );
-    paint(ui.painter(), icon, icon_rect, color, bg);
-    ui.painter().galley(
-        Pos2::new(icon_rect.right() + gap, rect.center().y - galley.size().y / 2.0),
-        galley,
-        color,
-    );
-
-    let resp = if enabled {
-        resp
+    // The icon's "background" is only used to carve the crescent; the action
+    // bar sits on the content surface.
+    paint(ui.painter(), icon, icon_rect, color, p.bg);
+    let text_pos = Pos2::new(icon_rect.right() + gap, rect.center().y - galley.size().y / 2.0);
+    // Quiet buttons brighten their label on hover; the size does not change
+    // because the galley was laid out with the same font.
+    let text_color = if enabled && hovered && tone == Tone::Normal {
+        p.text
     } else {
-        // Still return something clickable-looking, but the caller gates on
-        // `enabled`; this keeps layout identical either way.
-        resp
+        color
     };
+    let galley = if text_color == color {
+        galley
+    } else {
+        // Same font, so the width is unchanged; only the colour differs.
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), font, text_color)
+    };
+    ui.painter().galley(text_pos, galley, text_color);
+
     if tooltip.is_empty() {
         resp
     } else {
         resp.on_hover_text(tooltip)
     }
+}
+
+/// A 1px vertical rule between toolbar groups.
+pub fn toolbar_divider(ui: &mut egui::Ui) {
+    let p = theme_palette(ui);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(1), p.border);
 }
 
 /// A checkbox drawn by hand.
@@ -425,7 +456,7 @@ mod tests {
         ctx.begin_pass(Default::default());
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Background,
-            egui::Id::new("icon-test"),
+            egui::Id::unique("icon-test"),
         ));
         for icon in all_icons() {
             for side in [8.0_f32, 16.0, 24.0, 48.0] {
