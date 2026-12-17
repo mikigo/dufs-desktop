@@ -355,18 +355,25 @@ impl Config {
     }
 
     /// Write the config, creating the directory if needed.
+    ///
+    /// The error carries the path it failed on: "Access denied" on its own
+    /// gives the user no way to tell which file or directory is involved,
+    /// and a read-only or sandboxed install is by far the likeliest cause.
     pub fn save(&self) -> std::io::Result<()> {
         let Some(path) = Self::path() else {
             return Err(std::io::Error::other("no config directory"));
         };
+        let fail = |e: std::io::Error| {
+            std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+        };
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+            std::fs::create_dir_all(dir).map_err(fail)?;
         }
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         // Write then rename so a crash mid-write cannot truncate the config.
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &path)
+        std::fs::write(&tmp, text).map_err(fail)?;
+        std::fs::rename(&tmp, &path).map_err(fail)
     }
 }
 

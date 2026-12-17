@@ -40,6 +40,8 @@ pub enum Icon {
     Close,
     Plus,
     Move,
+    Download,
+    CopyLink,
 }
 
 impl Icon {
@@ -189,6 +191,28 @@ impl Icon {
                 line(&[(10.4, 9.5), (14.4, 9.5)]);
                 line(&[(12.4, 7.5), (14.4, 9.5), (12.4, 11.5)]);
             }
+            Icon::Download => {
+                // The upload arrow mirrored: shaft, head pointing down, tray.
+                line(&[(8.0, 2.5), (8.0, 10.5)]);
+                line(&[(4.5, 7.0), (8.0, 10.5), (11.5, 7.0)]);
+                line(&[(3.0, 13.5), (13.0, 13.5)]);
+            }
+            Icon::CopyLink => {
+                // Two rounded links meeting at the middle: the familiar chain
+                // glyph. Rounded rects rather than arcs, so the corners match
+                // the rest of the set at any size.
+                for (x, y) in [(1.4, 5.6), (8.0, 5.6)] {
+                    let r = Rect::from_min_size(pt(x, y), Vec2::new(6.6 * s, 4.8 * s));
+                    p.rect_stroke(
+                        r,
+                        2.2 * s,
+                        Stroke::new(stroke.width, stroke.color),
+                        egui::StrokeKind::Middle,
+                    );
+                }
+                // The bridge between the two links.
+                line(&[(6.6, 8.0), (9.4, 8.0)]);
+            }
         }
     }
 }
@@ -221,13 +245,10 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, enabled: bool, tooltip: &str) 
             .rect_filled(rect, egui::CornerRadius::same(4), visuals.bg_fill);
     }
 
-    let color = if !enabled {
-        p.text_faint
-    } else if resp.hovered() {
-        p.text
-    } else {
-        p.text_muted
-    };
+    // Enabled controls carry primary text, disabled ones the faint tier:
+    // `text_muted` sat too close to `text_faint` for the two states to read
+    // apart at a glance.
+    let color = if enabled { p.text } else { p.text_faint };
     // 4px inset leaves an 18px drawing area inside the 28px hit box: big
     // enough to read, small enough to keep the button airy.
     paint(ui.painter(), icon, rect.shrink(5.0), color, bg);
@@ -236,15 +257,6 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, enabled: bool, tooltip: &str) 
     } else {
         resp.on_hover_text(tooltip)
     }
-}
-
-/// How a toolbar button is emphasised.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    /// The default: quiet text, tinted hover.
-    Normal,
-    /// Destructive actions.
-    Danger,
 }
 
 /// A toolbar button: icon plus label, one visual language for the whole app.
@@ -258,15 +270,12 @@ pub fn toolbar_button(
     label: &str,
     enabled: bool,
     tooltip: &str,
-    tone: Tone,
 ) -> Response {
     let p = theme_palette(ui);
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let color = match (enabled, tone) {
-        (false, _) => p.text_faint,
-        (true, Tone::Danger) => p.danger,
-        (true, Tone::Normal) => p.text_muted,
-    };
+    // Primary text at rest; `text_muted` was too close to the disabled tier
+    // for the two states to read apart at a glance.
+    let color = if enabled { p.text } else { p.text_faint };
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font.clone(), color);
@@ -281,11 +290,10 @@ pub fn toolbar_button(
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = enabled && resp.hovered();
 
-    let bg = match (enabled, tone) {
-        (false, _) => egui::Color32::TRANSPARENT,
-        (true, Tone::Danger) if hovered => p.danger.gamma_multiply(0.10),
-        (true, _) if hovered => p.bg_hover,
-        _ => egui::Color32::TRANSPARENT,
+    let bg = if hovered {
+        p.bg_hover
+    } else {
+        egui::Color32::TRANSPARENT
     };
     if bg != egui::Color32::TRANSPARENT {
         ui.painter().rect_filled(
@@ -302,21 +310,9 @@ pub fn toolbar_button(
     // bar sits on the content surface.
     paint(ui.painter(), icon, icon_rect, color, p.bg);
     let text_pos = Pos2::new(icon_rect.right() + gap, rect.center().y - galley.size().y / 2.0);
-    // Quiet buttons brighten their label on hover; the size does not change
-    // because the galley was laid out with the same font.
-    let text_color = if enabled && hovered && tone == Tone::Normal {
-        p.text
-    } else {
-        color
-    };
-    let galley = if text_color == color {
-        galley
-    } else {
-        // Same font, so the width is unchanged; only the colour differs.
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), font, text_color)
-    };
-    ui.painter().galley(text_pos, galley, text_color);
+    // Enabled buttons already use the primary text colour, so hover only
+    // tints the background; disabled ones keep the faint label.
+    ui.painter().galley(text_pos, galley, color);
 
     if tooltip.is_empty() {
         resp
@@ -332,6 +328,25 @@ pub fn toolbar_divider(ui: &mut egui::Ui) {
     ui.painter()
         .rect_filled(rect, egui::CornerRadius::same(1), p.border);
 }
+
+/// The horizontal space a [`toolbar_button`] with this label will take.
+///
+/// Lets a caller decide between labelled and icon-only buttons *before*
+/// laying any out, which is what keeps the action bar inside the pane at
+/// narrow widths.
+pub fn toolbar_button_width(ui: &egui::Ui, label: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::WHITE);
+    const PAD_X: f32 = 10.0;
+    const GAP: f32 = 6.0;
+    const ICON: f32 = 16.0;
+    PAD_X * 2.0 + ICON + GAP + galley.size().x
+}
+
+/// Width of an [`icon_button`], for the same up-front measurement.
+pub const ICON_BUTTON_W: f32 = 28.0;
 
 /// A checkbox drawn by hand.
 ///
@@ -402,7 +417,7 @@ fn theme_palette(ui: &egui::Ui) -> &'static crate::theme::tokens::Palette {
 mod tests {
     use super::*;
 
-    fn all_icons() -> [Icon; 17] {
+    fn all_icons() -> [Icon; 19] {
         [
             Icon::Upload,
             Icon::FolderPlus,
@@ -421,6 +436,8 @@ mod tests {
             Icon::Close,
             Icon::Plus,
             Icon::Move,
+            Icon::Download,
+            Icon::CopyLink,
         ]
     }
 
@@ -475,6 +492,6 @@ mod tests {
         for icon in all_icons() {
             assert!(seen.insert(icon), "duplicate icon variant: {icon:?}");
         }
-        assert_eq!(seen.len(), 17);
+        assert_eq!(seen.len(), 19);
     }
 }

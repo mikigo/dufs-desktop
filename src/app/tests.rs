@@ -687,6 +687,44 @@ use super::*;
         assert!(seen.contains(&second.0));
     }
 
+    /// The settings window must keep its remembered position across a
+    /// language switch. egui defaults a window's id to its title text, so
+    /// before the fix the title changing from "Settings" to "设置" made it a
+    /// different window: the remembered area was dropped and the window was
+    /// re-centred, which read as a sideways jump.
+    #[test]
+    fn settings_window_keeps_its_place_across_language_switches() {
+        let (mut app, ctx) = test_app(1);
+        app.ui.show_settings = true;
+        let id = egui::Id::unique("settings-window");
+
+        let run = |app: &mut App| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| settings_window(app, ui.ctx()),
+            );
+            output.drop_without_applying_deltas();
+            ctx.memory(|m| m.area_rect(id)).expect("settings window area")
+        };
+
+        let before = run(&mut app);
+        app.ui.language = Lang::Zh;
+        i18n::set_lang(Lang::Zh);
+        let after = run(&mut app);
+        i18n::set_lang(Lang::En);
+
+        assert_eq!(
+            before, after,
+            "the settings window must stay put when the language changes"
+        );
+    }
+
     #[test]
     fn dialog_frame_runs_a_full_pass() {
         // Every dialog is drawn through DialogFrame, so exercising it once
@@ -774,6 +812,39 @@ use super::*;
         assert_eq!(resolve_move_target(&cwd, "  ../x  ").to_string(), "/media/movies/x");
     }
 
+    /// The action bar gained the context-menu actions, so it has to stay
+    /// inside the pane at the smallest window the app allows (880pt). It is
+    /// icon-based for exactly this reason: labelled buttons for every action
+    /// overflowed and pushed the view switch off the right edge.
+    #[test]
+    fn action_bar_fits_the_minimum_window() {
+        i18n::set_lang(Lang::En);
+        let ctx = egui::Context::default();
+        theme::install_style(&ctx);
+        let (mut app, _) = test_app(4);
+        let width = 880.0 - tokens::metric::SIDEBAR_MIN;
+        let pane = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0));
+
+        let mut right = 0.0;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(pane),
+                ..Default::default()
+            },
+            |ui| {
+                file_panel(&mut app, ui);
+                right = ui.min_rect().right();
+            },
+        );
+        output.drop_without_applying_deltas();
+        assert!(
+            right <= pane.right() + 1.0,
+            "the action bar overflows the pane at the minimum window width: \
+             right edge {right:.0} > {:.0}",
+            pane.right()
+        );
+    }
+
     /// The download menu item is driven by `selected_entries`, so a
     /// selection kept by a right-click must come back whole and in listing
     /// order.
@@ -815,9 +886,66 @@ use super::*;
         assert_eq!(plan[1].1, dir.join("photos.zip"));
     }
 
+    /// Saving from the settings window is the end of the visit: the window
+    /// closes and the status bar reports it. The close was the point of the
+    /// change — a save used to leave the window up, which made "did it stick?"
+    /// ambiguous.
     #[test]
-    fn plan_move_renames_one_and_reparents_many() {
-        let root = RemotePath::root();
+    fn a_successful_settings_save_closes_the_window() {
+        let (mut app, _ctx) = test_app(2);
+        app.ui.show_settings = true;
+        app.ui.status = None;
+
+        app.finish_settings_save(true);
+
+        assert!(!app.ui.show_settings, "save must close the settings window");
+        let (msg, is_err) = app.ui.status.clone().expect("a status message");
+        assert!(!is_err, "{msg}");
+        assert!(!msg.is_empty());
+    }
+
+    /// A failed write must keep the window open: the edits are still only in
+    /// memory, and closing would look like they had been stored.
+    #[test]
+    fn a_failed_settings_save_keeps_the_window_open() {
+        let (mut app, _ctx) = test_app(2);
+        app.ui.show_settings = true;
+        app.ui.status = None;
+
+        app.finish_settings_save(false);
+
+        assert!(
+            app.ui.show_settings,
+            "a failed save must leave the window open to retry"
+        );
+    }
+
+    /// "Open" and "Copy link" describe a single item, so they must only be
+    /// enabled when exactly one row is selected.
+    #[test]
+    fn single_selected_entry_requires_exactly_one_row() {
+        let (mut app, _) = test_app(4);
+
+        app.servers[0].selection.clear();
+        assert!(app.single_selected_entry().is_none());
+
+        let first = app.servers[0].entries[0].path.clone();
+        app.servers[0].selection.insert(first.clone());
+        assert_eq!(
+            app.single_selected_entry().map(|e| e.name),
+            Some("f0".into())
+        );
+
+        let second = app.servers[0].entries[1].path.clone();
+        app.servers[0].selection.insert(second);
+        assert!(
+            app.single_selected_entry().is_none(),
+            "a multi-selection has no single item to open or link"
+        );
+    }
+
+    #[test]
+    fn plan_move_renames_one_and_reparents_many() {        let root = RemotePath::root();
         let a = root.join("a.txt");
         let b = root.join("b.txt");
         // Single item: the typed path is the full new path (rename here).
@@ -863,6 +991,50 @@ use super::*;
         app.set_sidebar_width(10.0);
         assert_eq!(app.ui.sidebar_width, tokens::metric::SIDEBAR_MIN);
         assert!(app.config_dirty);
+    }
+
+    /// The sidebar's measured width must settle in one frame. `show()` writes
+    /// the panel's actual width back every frame; if the panel reports a
+    /// width that differs from the request by more than half a point, every
+    /// frame marks the config dirty and the app keeps trying to save.
+    #[test]
+    fn the_sidebar_width_settles_so_it_stops_marking_the_config_dirty() {
+        i18n::set_lang(Lang::En);
+        let ctx = egui::Context::default();
+        theme::install_style(&ctx);
+        let (mut app, _) = test_app(2);
+
+        let mut widths = Vec::new();
+        for _ in 0..4 {
+            app.config_dirty = false;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| show(&mut app, ui),
+            );
+            out.drop_without_applying_deltas();
+            widths.push(app.ui.sidebar_width);
+        }
+
+        // After the first frame the width must be stable, and no later frame
+        // may mark the config dirty on its own.
+        assert_eq!(
+            widths[1], widths[2],
+            "sidebar width keeps changing: {widths:?}"
+        );
+        assert_eq!(
+            widths[2], widths[3],
+            "sidebar width keeps changing: {widths:?}"
+        );
+        assert!(
+            !app.config_dirty,
+            "a steady layout must not keep marking the config dirty: {widths:?}"
+        );
     }
 
     /// A successful server mutation used to clear `config_dirty`, so unsaved

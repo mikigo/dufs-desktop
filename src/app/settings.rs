@@ -20,7 +20,11 @@ pub(super) fn settings_window(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
+    // A stable id, not the title: egui defaults the window id to its title
+    // text, so switching language would look like a brand-new window and the
+    // remembered position would be dropped — the window jumped sideways.
     egui::Window::new(i18n::t().settings_title)
+        .id(egui::Id::unique("settings-window"))
         .open(&mut open)
         .resizable(false)
         .collapsible(false)
@@ -141,8 +145,7 @@ pub(super) fn settings_window(app: &mut App, ctx: &egui::Context) {
                             .min_size(egui::vec2(72.0, 28.0)),
                     );
                     if save.clicked() {
-                        app.save_config();
-                        app.set_status(i18n::t().settings_saved, false);
+                        app.save_settings();
                     }
                     if ui
                         .add(
@@ -719,7 +722,7 @@ pub(super) fn dialogs(app: &mut App, ctx: &egui::Context) {
                 app.servers.push(ServerState::new(config));
                 let index = app.servers.len() - 1;
                 app.active = index;
-                app.save_config();
+                let _ = app.save_config();
                 app.connect(index);
                 app.dialogs = Dialogs::None;
             } else if cancel {
@@ -757,7 +760,7 @@ pub(super) fn dialogs(app: &mut App, ctx: &egui::Context) {
                 } else if config.save_password {
                     secrets::forget(&config);
                 }
-                app.save_config();
+                let _ = app.save_config();
                 app.connect(index);
                 app.dialogs = Dialogs::None;
             } else if cancel {

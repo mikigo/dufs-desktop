@@ -82,6 +82,7 @@ pub struct Strings {
     pub download: &'static str,
     pub download_zip: &'static str,
     pub copy_link: &'static str,
+    pub copy_link_hint: &'static str,
     pub move_item: &'static str,
     pub move_rename: &'static str,
     pub retry: &'static str,
@@ -127,6 +128,7 @@ pub struct Strings {
     pub toolbar_new_folder_hint: &'static str,
     pub delete_hint: &'static str,
     pub move_hint: &'static str,
+    pub download_hint: &'static str,
     pub readonly: &'static str,
     pub switch_to_icons: &'static str,
     pub switch_to_list: &'static str,
@@ -346,8 +348,8 @@ impl Strings {
 
     pub fn save_config_failed(&self, e: &str) -> String {
         match lang() {
-            Lang::En => format!("Could not save settings: {e}"),
-            Lang::Zh => format!("保存配置失败：{e}"),
+            Lang::En => format!("Could not save settings to {e} (check that the file is writable)"),
+            Lang::Zh => format!("无法写入配置文件 {e}（请检查文件是否可写）"),
         }
     }
 
@@ -520,6 +522,7 @@ pub static EN: Strings = Strings {
     download: "Download",
     download_zip: "Download as ZIP",
     copy_link: "Copy link",
+    copy_link_hint: "Copy this item's URL to the clipboard",
     move_item: "Move",
     move_rename: "Move / Rename",
     retry: "Retry",
@@ -560,6 +563,7 @@ pub static EN: Strings = Strings {
     toolbar_new_folder_hint: "Create a folder in the current directory",
     delete_hint: "Delete selected items",
     move_hint: "Move or rename selected items",
+    download_hint: "Download the selected items",
     readonly: "Read-only",
     switch_to_icons: "Switch to icon view",
     switch_to_list: "Switch to list view",
@@ -683,6 +687,7 @@ pub static ZH: Strings = Strings {
     download: "下载",
     download_zip: "下载为 ZIP",
     copy_link: "复制链接",
+    copy_link_hint: "把该项目的链接复制到剪贴板",
     move_item: "移动",
     move_rename: "移动 / 重命名",
     retry: "重试",
@@ -723,6 +728,7 @@ pub static ZH: Strings = Strings {
     toolbar_new_folder_hint: "在当前目录新建文件夹",
     delete_hint: "删除选中项",
     move_hint: "移动或重命名选中项",
+    download_hint: "下载选中项",
     readonly: "只读",
     switch_to_icons: "切换到图标视图",
     switch_to_list: "切换到列表视图",

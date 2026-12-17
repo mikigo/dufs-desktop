@@ -501,6 +501,22 @@ impl App {
             .unwrap_or_default()
     }
 
+    /// The one entry selected, when exactly one row is selected.
+    ///
+    /// Actions that describe a single item — open, copy link — use this so
+    /// they can enable only for unambiguous selections.
+    fn single_selected_entry(&self) -> Option<Entry> {
+        let server = self.servers.get(self.active)?;
+        if server.selection.len() != 1 {
+            return None;
+        }
+        server
+            .entries
+            .iter()
+            .find(|entry| server.selection.contains(&entry.path))
+            .cloned()
+    }
+
     /// Download then hand the file to the OS (double-click behaviour).
     fn open_file(&mut self, entry: &Entry) {
         let staging_root = self.config.temp_dir();
@@ -763,7 +779,9 @@ impl App {
         });
     }
 
-    fn save_config(&mut self) {
+    /// Write the config to disk. Returns whether it succeeded; on failure the
+    /// error is already in the status bar for the caller to leave alone.
+    fn save_config(&mut self) -> bool {
         self.config.ui = UiConfig {
             theme: self.ui.theme.clone(),
             view: self.ui.view_mode.as_config().into(),
@@ -772,8 +790,30 @@ impl App {
         };
         if let Err(e) = self.config.save() {
             self.ui.status = Some((i18n::t().save_config_failed(&e.to_string()), true));
+            false
         } else {
             self.config_dirty = false;
+            true
+        }
+    }
+
+    /// Save the settings window's contents and close it.
+    fn save_settings(&mut self) {
+        let saved = self.save_config();
+        self.finish_settings_save(saved);
+    }
+
+    /// React to a settings save.
+    ///
+    /// Saving is the end of a settings visit: the window closes and the
+    /// outcome is reported in the status bar, where the rest of the app
+    /// talks to the user. A failed write keeps the window open so the user
+    /// can retry instead of losing the edits. Split from [`Self::save_settings`]
+    /// so the rule is testable without touching the real config file.
+    fn finish_settings_save(&mut self, saved: bool) {
+        if saved {
+            self.set_status(i18n::t().settings_saved, false);
+            self.ui.show_settings = false;
         }
     }
 

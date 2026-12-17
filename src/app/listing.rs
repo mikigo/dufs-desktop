@@ -53,6 +53,11 @@ pub(super) fn file_panel(app: &mut App, ui: &mut Ui) {
     };
     // Moving needs write access, not delete: dufs gates MOVE behind upload.
     let move_enabled = upload_enabled && has_selection && !protected;
+    // "Copy link" describes a single item, so it only enables for an
+    // unambiguous selection. Downloading has no server-side permission of its
+    // own: any readable entry can be fetched.
+    let single_selected = app.single_selected_entry();
+    let download_enabled = has_selection;
 
     let t = i18n::t();
     let p = theme::palette(ui.ctx());
@@ -69,15 +74,28 @@ pub(super) fn file_panel(app: &mut App, ui: &mut Ui) {
         let pad = (tokens::metric::ACTION_H - tokens::metric::CONTROL_H) / 2.0;
         ui.add_space(pad);
         ui.horizontal(|ui| {
-            use crate::theme::icons::{toolbar_button, toolbar_divider, Icon, Tone};
+            use crate::theme::icons::{icon_button, toolbar_button, toolbar_divider, Icon};
             ui.spacing_mut().item_spacing.x = 4.0;
+            // The bar lists the row actions in the same order as the context
+            // menu, so the two surfaces teach each other. On a narrow window
+            // six labels plus the view switch do not fit, so the selection
+            // actions fall back to icon-only rather than spilling past the
+            // pane edge. Every action wears the same quiet style — deletion
+            // is not coloured differently, so the bar reads as peers.
+            let labelled = labels_fit(ui, t);
+            let action = |ui: &mut Ui, icon: Icon, label: &str, enabled: bool, hint: &str| {
+                if labelled {
+                    toolbar_button(ui, icon, label, enabled, hint)
+                } else {
+                    icon_button(ui, icon, enabled, hint)
+                }
+            };
             if toolbar_button(
                 ui,
                 Icon::Upload,
                 t.upload,
                 upload_enabled,
                 t.upload_hint,
-                Tone::Normal,
             )
             .clicked()
                 && let Some(files) = rfd::FileDialog::new().pick_files()
@@ -92,22 +110,25 @@ pub(super) fn file_panel(app: &mut App, ui: &mut Ui) {
                 t.new_folder,
                 upload_enabled,
                 t.toolbar_new_folder_hint,
-                Tone::Normal,
             )
             .clicked()
             {
                 app.dialogs = Dialogs::NewFolder(String::new());
             }
             toolbar_divider(ui);
-            if toolbar_button(
+            if action(
                 ui,
-                Icon::Trash,
-                t.delete,
-                delete_enabled,
-                t.delete_hint,
-                Tone::Danger,
+                Icon::Download,
+                t.download,
+                download_enabled,
+                t.download_hint,
             )
             .clicked()
+            {
+                let selected = app.selected_entries();
+                app.download_selection(&selected);
+            }
+            if action(ui, Icon::Trash, t.delete, delete_enabled, t.delete_hint).clicked()
             {
                 app.dialogs = Dialogs::ConfirmDelete {
                     paths: app
@@ -117,17 +138,35 @@ pub(super) fn file_panel(app: &mut App, ui: &mut Ui) {
                         .unwrap_or_default(),
                 };
             }
-            if toolbar_button(
+            if action(
                 ui,
                 Icon::Move,
-                t.move_item,
+                t.move_rename,
                 move_enabled,
                 t.move_hint,
-                Tone::Normal,
             )
             .clicked()
             {
                 app.open_move_dialog();
+            }
+            // A link describes one item, so this only enables for an
+            // unambiguous selection.
+            if action(
+                ui,
+                Icon::CopyLink,
+                t.copy_link,
+                single_selected.is_some(),
+                t.copy_link_hint,
+            )
+            .clicked()
+                && let Some(entry) = &single_selected
+                && let Some(url) = app
+                    .servers
+                    .get(app.active)
+                    .map(|s| s.config.link_for(&entry.path, entry.is_dir))
+            {
+                ui.ctx().copy_text(url.clone());
+                app.set_status(i18n::t().copied_link(&url), false);
             }
             if is_readonly {
                 ui.label(
@@ -136,8 +175,8 @@ pub(super) fn file_panel(app: &mut App, ui: &mut Ui) {
                         .color(p.text_faint),
                 );
             }
-            // The right side holds things that describe the pane rather than
-            // act on the files: the selection count and the view switch.
+            // The right side holds the pane's own controls; the selection
+            // count lives in the status bar only, so it is not said twice.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (next_icon, next_hint) = match app.ui.view_mode {
                     ViewMode::List => (Icon::Grid, t.switch_to_icons),
@@ -149,18 +188,6 @@ pub(super) fn file_panel(app: &mut App, ui: &mut Ui) {
                         ViewMode::Icons => ViewMode::List,
                     };
                     app.set_view_mode(next);
-                }
-                let selected = app
-                    .servers
-                    .get(app.active)
-                    .map(|s| s.selection.len())
-                    .unwrap_or(0);
-                if selected > 0 {
-                    ui.label(
-                        RichText::new(t.selected(selected))
-                            .size(tokens::font::CAPTION)
-                            .color(p.text_muted),
-                    );
                 }
             });
         });
@@ -437,6 +464,34 @@ pub(super) fn update_seen(seen: &mut Vec<RemotePath>, rows: &[(RemotePath, egui:
             .position(|(p, _)| p == path)
             .unwrap_or(usize::MAX)
     });
+}
+
+/// Whether the action bar can afford labelled buttons.
+///
+/// The bar lays out, left to right: upload, new folder, a divider, then the
+/// four selection actions, and on the right the view switch. When the six
+/// labels plus that switch do not fit the pane, the selection actions shrink
+/// to icons (the two create actions are the ones a user looks for by name and
+/// always keep their labels).
+fn labels_fit(ui: &egui::Ui, t: &crate::i18n::Strings) -> bool {
+    use crate::theme::icons::{ICON_BUTTON_W, toolbar_button_width};
+    // Six labels, five gaps, two dividers and the view switch.
+    const GAP: f32 = 4.0;
+    let labels = [
+        t.upload,
+        t.new_folder,
+        t.download,
+        t.delete,
+        t.move_rename,
+        t.copy_link,
+    ];
+    let labelled: f32 = labels
+        .iter()
+        .map(|label| toolbar_button_width(ui, label))
+        .sum::<f32>()
+        + GAP * (labels.len() - 1) as f32;
+    let needed = labelled + 2.0 * (1.0 + GAP) + ICON_BUTTON_W + 24.0;
+    ui.available_width() >= needed
 }
 
 fn no_server_placeholder(app: &mut App, ui: &mut Ui) {
