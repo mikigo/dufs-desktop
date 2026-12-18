@@ -59,9 +59,11 @@ impl std::fmt::Display for ApiError {
             ApiError::Forbidden => f.write_str(t.err_forbidden),
             ApiError::NotFound => f.write_str(t.err_not_found),
             ApiError::BadPath => f.write_str(t.err_bad_prefix),
-            ApiError::Status(code, msg) => {
-                f.write_str(&t.err_status.replace("{0}", &code.to_string()).replace("{1}", msg))
-            }
+            ApiError::Status(code, msg) => f.write_str(
+                &t.err_status
+                    .replace("{0}", &code.to_string())
+                    .replace("{1}", msg),
+            ),
             ApiError::Network(e) => f.write_str(&t.err_network.replace("{0}", e)),
             ApiError::Io(e) => f.write_str(&t.err_io.replace("{0}", e)),
             ApiError::Parse(e) => f.write_str(&t.err_parse.replace("{0}", e)),
@@ -269,7 +271,10 @@ impl Client {
     /// enough for a nested target.
     pub async fn create_dir(&self, path: &RemotePath) -> Result<(), ApiError> {
         let resp = self
-            .request(reqwest::Method::from_bytes(b"MKCOL").unwrap(), &self.dir_url(path))
+            .request(
+                reqwest::Method::from_bytes(b"MKCOL").unwrap(),
+                &self.dir_url(path),
+            )
             .send()
             .await?;
         Self::check(resp).await?;
@@ -443,7 +448,10 @@ impl Client {
             self.file_url(from)
         };
         let resp = self
-            .request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(), &source)
+            .request(
+                reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
+                &source,
+            )
             .header("Destination", dest)
             .send()
             .await?;
@@ -614,7 +622,10 @@ mod tests {
         eprintln!("TO   = {}", client.file_url_for_test(&to));
         eprintln!("TO path = {to}");
         client.copy_path(&from, &to).await.unwrap();
-        eprintln!("copy ok; exists(to) = {:?}", client.exists(&to, false).await);
+        eprintln!(
+            "copy ok; exists(to) = {:?}",
+            client.exists(&to, false).await
+        );
     }
 
     #[tokio::test]
@@ -659,7 +670,10 @@ mod tests {
         client.upload(&tmp, &from, None).await.unwrap();
         let _ = std::fs::remove_file(&tmp);
 
-        client.move_into(&from, &to).await.expect("move into new dirs");
+        client
+            .move_into(&from, &to)
+            .await
+            .expect("move into new dirs");
         assert!(client.exists(&to, false).await.unwrap());
         assert!(!client.exists(&from, false).await.unwrap());
         client.delete(&root.join("move-dst")).await.unwrap();
