@@ -28,8 +28,22 @@ pub(super) fn settings_window(app: &mut App, ctx: &egui::Context) {
         .open(&mut open)
         .resizable(false)
         .collapsible(false)
+        // Centre the sheet on the main window. Anchoring (instead of
+        // `default_pos`) also re-centres it when the app window is resized;
+        // the trade-off is that the sheet can no longer be dragged, which is
+        // fine for a settings dialog with a close button.
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .default_width(tokens::metric::SETTINGS_W)
         .min_width(tokens::metric::SETTINGS_W)
+        // Anchor positioning uses the area's previous size; on the very first
+        // frame that is egui's 720x400 default and the sheet would pop off to
+        // one side for a frame. Seeding the default with the sheet's real
+        // outer size (fixed body height) makes the first frame land centred.
+        // Keep this after `default_width`: the latter overwrites the width.
+        .default_size(egui::vec2(
+            tokens::metric::SETTINGS_W + 2.0 * tokens::space::LG + 2.0,
+            571.0,
+        ))
         .show(ctx, |ui| {
             let p = theme::palette(ui.ctx());
             // Pin the width: egui sizes windows to their content otherwise,

@@ -17,7 +17,21 @@ use super::listing::{file_icons, file_panel, update_seen};
 use super::settings::{DialogFrame, settings_appearance};
 use super::*;
 
-    /// Drive one frame with a synthetic pointer event sequence.
+/// Minimal `egui::DroppedFile` for tests.
+#[derive(Debug)]
+struct TestDroppedFile(std::path::PathBuf);
+
+impl egui::DroppedFile for TestDroppedFile {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// Drive one frame with a synthetic pointer event sequence.
     ///
     /// `App` is built without `App::new`, so no window/theme/worker setup is
     /// needed; only the fields `file_panel` reads are populated.
@@ -721,7 +735,7 @@ use super::*;
 
         assert_eq!(
             before, after,
-            "the settings window must stay put when the language changes"
+            "the settings window must stay put when the language changes: {before:?} vs {after:?}"
         );
     }
 
@@ -1124,4 +1138,72 @@ use super::*;
             );
             assert!(right <= width + 1.0, "grid overflows at width {width}");
         }
+    }
+
+    /// A drop must be accepted from anywhere in the window, not only from the
+    /// list branch: with the search results up, the old handler never ran.
+    #[test]
+    fn dropped_files_are_uploaded_from_anywhere_on_the_window() {
+        i18n::set_lang(Lang::En);
+        let (mut app, ctx) = test_app(2);
+        app.servers[0].allow_upload = true;
+        app.servers[0].search_results = Some(Vec::new());
+        let local = std::env::temp_dir().join("dufs-drop-test.txt");
+        std::fs::write(&local, b"x").unwrap();
+
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                dropped_files: vec![std::sync::Arc::new(TestDroppedFile(local.clone()))],
+                ..Default::default()
+            },
+            |ui| show(&mut app, ui),
+        );
+        output.drop_without_applying_deltas();
+        assert!(
+            app.transfers
+                .iter()
+                .any(|t| t.kind == TransferKind::Upload && t.local_path == local),
+            "a dropped file must be queued for upload"
+        );
+        let _ = std::fs::remove_file(&local);
+    }
+
+    /// The OS drag image can vanish on mixed-DPI multi-monitor setups; the app
+    /// draws its own overlay so the drop state stays visible.
+    #[test]
+    fn hovering_files_shows_the_drop_overlay() {
+        i18n::set_lang(Lang::En);
+        let (mut app, ctx) = test_app(1);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                hovered_files: vec![egui::HoveredFile {
+                    path: Some(PathBuf::from("C:/tmp/drop-me.txt")),
+                    mime: "text/plain".into(),
+                }],
+                ..Default::default()
+            },
+            |ui| show(&mut app, ui),
+        );
+        let text = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        output.drop_without_applying_deltas();
+        assert!(
+            text.contains("Drop to upload 1 item"),
+            "overlay text missing, drew: {text}"
+        );
     }

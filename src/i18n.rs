@@ -505,6 +505,17 @@ impl Strings {
         }
     }
 
+    /// Text on the overlay shown while files are dragged over the window.
+    pub fn drop_to_upload(&self, n: usize) -> String {
+        match lang() {
+            Lang::En => match n {
+                1 => "Drop to upload 1 item".to_owned(),
+                n => format!("Drop to upload {n} items"),
+            },
+            Lang::Zh => format!("松开即可上传 {n} 个项目"),
+        }
+    }
+
     pub fn type_label_suffix(&self, ext: &str) -> String {
         match lang() {
             Lang::En => format!("{} file", ext.to_uppercase()),

@@ -137,29 +137,29 @@ impl Icon {
                 }
             }
             Icon::Refresh => {
-                // Nearly a full ring with a gap at the top-right, plus a
-                // triangular head pointing along the tangent. Drawn from
-                // explicit angles so the gap always lands in the same place.
+                // Circular arrow: a ring with a gap at the top-right, ending at
+                // the top with a stroked chevron pointing clockwise. A line
+                // chevron instead of a filled triangle keeps the same optical
+                // weight as the other line icons.
                 let c = pt(8.0, 8.0);
-                let r = 5.2 * s;
-                let start = -30.0_f32.to_radians();
-                let sweep = 300.0_f32.to_radians();
+                let r = 5.0 * s;
+                let start = 325.0_f32.to_radians();
+                let end = 270.0_f32.to_radians() + std::f32::consts::TAU;
                 let mut pts = Vec::new();
                 for i in 0..=40 {
-                    let t = start + sweep * (i as f32 / 40.0);
+                    let t = start + (end - start) * (i as f32 / 40.0);
                     pts.push(Pos2::new(c.x + r * t.cos(), c.y + r * t.sin()));
                 }
                 p.add(egui::Shape::line(pts, stroke));
 
-                // Arrow head sitting on the arc's start, pointing clockwise.
-                let tip = pt(8.0 + 6.4, 8.0 - 3.2);
-                let base_a = pt(8.0 + 3.6, 8.0 - 5.6);
-                let base_b = pt(8.0 + 6.9, 8.0 - 0.2);
-                p.add(egui::Shape::convex_polygon(
-                    vec![tip, base_a, base_b],
-                    stroke.color,
-                    Stroke::NONE,
-                ));
+                // Head at the arc's end (top), touching the gap.
+                let leg = 2.6;
+                let a = 35.0_f32.to_radians();
+                line(&[
+                    (8.0 - leg * a.cos(), 3.0 - leg * a.sin()),
+                    (8.0, 3.0),
+                    (8.0 - leg * a.cos(), 3.0 + leg * a.sin()),
+                ]);
             }
             Icon::Search => {
                 p.circle_stroke(pt(7.0, 7.0), 4.0 * s, stroke);
@@ -493,5 +493,37 @@ mod tests {
             assert!(seen.insert(icon), "duplicate icon variant: {icon:?}");
         }
         assert_eq!(seen.len(), 19);
+    }
+
+    /// The refresh glyph is a line drawing: an arc plus a stroked chevron.
+    /// A filled arrow head would be much heavier than the rest of the set.
+    #[test]
+    fn refresh_icon_is_drawn_with_strokes_only() {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(Default::default());
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::unique("refresh-icon-test"),
+        ));
+        paint(
+            &painter,
+            Icon::Refresh,
+            Rect::from_min_size(Pos2::new(4.0, 4.0), Vec2::splat(16.0)),
+            Color32::WHITE,
+            Color32::BLACK,
+        );
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        let filled = out.shapes.iter().filter(|clipped| {
+            matches!(
+                &clipped.shape,
+                egui::Shape::Path(path) if path.fill != Color32::TRANSPARENT
+            )
+        });
+        assert_eq!(
+            filled.count(),
+            0,
+            "refresh must not contain a filled polygon"
+        );
     }
 }

@@ -98,6 +98,9 @@ pub struct UiState {
     /// A "test connection" request is in flight; keeps frames coming so its
     /// result is picked up without the user having to move the mouse.
     pub testing_connection: bool,
+    /// Number of files currently dragged over the window, mirrored from egui
+    /// so a transition can be traced when the OS drag state is in doubt.
+    hovered_files: usize,
 }
 
 /// A rubber-band selection being dragged over the file listing.
@@ -1241,6 +1244,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     app.poll_worker(ui.ctx());
     app.maybe_startup_cleanup();
     keep_frames_coming(app, ui.ctx());
+    trace_dnd(app, ui.ctx());
+    // Files can be dropped anywhere on the window, not only over the list.
+    handle_external_drop(app, ui.ctx());
 
     // Keyboard shortcuts are handled before widgets so they win against
     // text fields that also look at Enter.
@@ -1264,6 +1270,102 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     dialogs(app, ui.ctx());
     settings_window(app, ui.ctx());
+    drop_overlay(ui.ctx());
+}
+
+/// Upload files dropped anywhere on the window.
+///
+/// This used to run inside the list view only, so a drop was ignored while the
+/// pane showed search results or a placeholder. Reading it here makes the whole
+/// window a drop target.
+fn handle_external_drop(app: &mut App, ctx: &egui::Context) {
+    let dropped: Vec<PathBuf> = ctx.input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .map(|file| file.path().to_path_buf())
+            .collect()
+    });
+    if dropped.is_empty() {
+        return;
+    }
+    trace_line(format!(
+        "drop n={} ppp={:.2}",
+        dropped.len(),
+        ctx.pixels_per_point()
+    ));
+    if !app.servers.get(app.active).is_some_and(|s| s.is_ready()) {
+        app.set_status(i18n::t().err_not_connected, true);
+        return;
+    }
+    for path in dropped {
+        app.start_upload(path);
+    }
+}
+
+/// Visible feedback while files are dragged over the window.
+///
+/// The system drag image belongs to the source application; on a mixed-DPI
+/// multi-monitor setup it can disappear when the pointer crosses the screen
+/// boundary. Drawing our own overlay keeps the drop state visible even then.
+fn drop_overlay(ctx: &egui::Context) {
+    let hovered = ctx.input(|i| i.raw.hovered_files.len());
+    if hovered == 0 {
+        return;
+    }
+    // Entering the window may be the only event of the frame.
+    ctx.request_repaint();
+    let p = theme::palette(ctx);
+    let rect = ctx.content_rect();
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("dufs-drop-overlay"),
+    ));
+    painter.rect_filled(rect, egui::CornerRadius::ZERO, p.accent.gamma_multiply(0.08));
+    painter.rect_stroke(
+        rect.shrink(8.0),
+        egui::CornerRadius::same(tokens::radius::CARD),
+        egui::Stroke::new(2.0, p.accent),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        i18n::t().drop_to_upload(hovered),
+        egui::FontId::proportional(tokens::font::SUBHEAD),
+        p.text,
+    );
+}
+
+/// Mirror egui's hovered-file count and log transitions when tracing is on.
+///
+/// `DUFS_TRACE_DND=1` writes `%TEMP%\dufs-dnd.log`; the log distinguishes "the
+/// OS never entered the window" from "it entered and then cancelled the drag",
+/// which is what a cross-monitor drag failure looks like from inside the app.
+fn trace_dnd(app: &mut App, ctx: &egui::Context) {
+    let hovered = ctx.input(|i| i.raw.hovered_files.len());
+    if hovered == app.ui.hovered_files {
+        return;
+    }
+    app.ui.hovered_files = hovered;
+    trace_line(format!(
+        "hovered={hovered} ppp={:.2}",
+        ctx.pixels_per_point()
+    ));
+}
+
+fn trace_line(message: String) {
+    use std::io::Write as _;
+
+    if std::env::var_os("DUFS_TRACE_DND").is_none() {
+        return;
+    }
+    let path = std::env::temp_dir().join("dufs-dnd.log");
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| writeln!(file, "{message}"));
 }
 
 /// Keep repainting while something is in flight.

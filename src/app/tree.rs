@@ -13,9 +13,10 @@ pub(super) fn tree_panel(app: &mut App, ui: &mut Ui) {
     let t = i18n::t();
     let p = theme::palette(ui.ctx());
 
+
     // Header: a quiet section label above the tree, the way a sidebar group
-    // is labelled in Linear. The refresh button belongs to the section, not
-    // to the folder list, so it sits on the same line.
+    // is labelled in Linear. Refresh lives in the main toolbar next to the
+    // navigation buttons; a second copy here was just noise.
     let header_h = tokens::metric::CONTROL_H + 8.0;
     let (header, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), header_h), Sense::hover());
@@ -29,13 +30,6 @@ pub(super) fn tree_panel(app: &mut App, ui: &mut Ui) {
             .size(11.0)
             .color(p.text_faint),
     );
-    header_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if crate::theme::icons::icon_button(ui, crate::theme::icons::Icon::Refresh, true, t.refresh)
-            .clicked()
-        {
-            app.refresh_current();
-        }
-    });
     // Section rule, then breathing room before the first row.
     let y = header.bottom();
     ui.painter().hline(
@@ -207,7 +201,9 @@ fn draw_tree_node(
             .max_rect(text_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    text_ui.set_clip_rect(text_rect);
+    // Intersect with the parent clip: setting the rect directly would let a
+    // partially visible last row's label paint over the status bar.
+    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
     text_ui.add(
         egui::Label::new(
             RichText::new(&node.name)

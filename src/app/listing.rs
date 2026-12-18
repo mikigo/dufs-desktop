@@ -228,7 +228,6 @@ pub(super) fn file_panel(app: &mut App, ui: &mut Ui) {
             ViewMode::Icons => file_icons(app, ui),
         };
         panel.finish(app, ui, rects);
-        handle_drop(app, ui);
     }
 }
 
@@ -518,25 +517,6 @@ fn no_server_placeholder(app: &mut App, ui: &mut Ui) {
             }
         }
     });
-}
-
-fn handle_drop(app: &mut App, ui: &mut Ui) {
-    // egui 0.38 exposes dropped files as trait objects; `.path()` is the
-    // portable way to get a native path (absolute on desktop, name-only on web).
-    let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
-        i.raw
-            .dropped_files
-            .iter()
-            .map(|f| f.path().to_path_buf())
-            .collect()
-    });
-    if !dropped.is_empty() {
-        // `start_upload` handles both files and folders, so a dropped tree
-        // keeps its structure instead of collapsing to one level.
-        for path in dropped {
-            app.start_upload(path);
-        }
-    }
 }
 
 /// Walk a local directory tree, collecting files with their directory chain
@@ -1019,7 +999,10 @@ pub(super) fn file_icons(app: &mut App, ui: &mut Ui) -> Vec<(RemotePath, egui::R
                             .max_rect(text_rect)
                             .layout(Layout::top_down(Align::Center)),
                     );
-                    text_ui.set_clip_rect(text_rect);
+                    // Keep the tile label inside the scroll view as well: a
+                    // partially visible bottom row must not paint over the
+                    // status bar.
+                    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
                     text_ui.add(
                         egui::Label::new(
                             RichText::new(&entry.name)

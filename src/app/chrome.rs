@@ -389,6 +389,10 @@ pub(super) fn status_bar(app: &mut App, ui: &mut Ui) {
         )
         .show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
+        // The global 30pt interact height would make this one-line bar ~40pt
+        // tall; a status bar only needs room for 12pt text (and a small
+        // button).
+        ui.spacing_mut().interact_size.y = 18.0;
         // The frame's stroke counts toward the status bar height.
         let pad = (tokens::metric::STATUS_H - 17.0) / 2.0 - 1.0;
         ui.add_space(pad);
