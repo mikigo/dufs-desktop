@@ -1,6 +1,6 @@
 [package]
 name = "dufs-desktop"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 rust-version = "1.95"
 description = "A desktop file manager for dufs servers"
@@ -9,6 +9,12 @@ license = "MIT"
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = [
     "glow",
+    # Fallback renderer for machines whose OpenGL is stuck at 1.1 (Windows'
+    # driver-less GDI software renderer, RDP sessions, VMs). egui needs 2.0,
+    # so ``main.rs`` probes the GL version and picks wgpu (D3D12/Vulkan) when
+    # glow cannot work. Costs build time and ~2 MB of binary; keeps the app
+    # from refusing to start on such machines.
+    "wgpu",
     "default_fonts",
     "persistence",
     # Real system clipboard on every platform; without this "复制路径" only
@@ -49,6 +55,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
     "Win32_Graphics_Gdi",
+    # GL version probe that decides glow vs. wgpu at startup.
+    "Win32_Graphics_OpenGL",
     "Win32_Storage_FileSystem",
     "Win32_Foundation",
     # Local-time conversion for the modified-time column.

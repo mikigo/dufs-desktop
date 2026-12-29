@@ -138,3 +138,27 @@ Windows 的 `x86_64-pc-windows-gnu` 目标有一个前提：`windows-sys` 依赖
 ```
 
 自动清理只作用于 `temp_dir` 下的暂存文件，不会触碰下载目录；启动时执行一次，之后每打开一个文件至多每小时再执行一次。`days` 小于 1 时不删除任何文件。
+
+## 常见问题
+
+**启动时提示图形初始化失败，或出现 `PainterError(egui_glow requires opengl 2.0+)`。**
+
+这是本机没有可用的 OpenGL 2.0。Windows 在缺少显卡驱动时会退回系统自带的
+软件渲染器，它只报告 `OpenGL 1.1.0`；远程桌面、部分虚拟机和刚重装未装驱动的
+机器都会这样。现在的版本启动时会先探测 OpenGL 版本：够 2.0 就用 OpenGL
+（体积小、启动快），否则自动改用 wgpu（Direct3D 12 / Vulkan）。两个后端都不可用
+时，程序会弹出对话框说明原因，而不是一声不响地退出。
+
+排查顺序：安装或重装显卡驱动（远程桌面里请确认已启用 GPU 加速 / RemoteFX），
+然后重启程序。想手动指定后端，可以设置环境变量：
+
+```sh
+# Windows (cmd)
+set DUFS_DESKTOP_RENDERER=wgpu
+# Windows (PowerShell)
+$env:DUFS_DESKTOP_RENDERER = "wgpu"
+# Linux / macOS
+DUFS_DESKTOP_RENDERER=wgpu ./dufs-desktop
+```
+
+取值 `glow`（OpenGL）或 `wgpu`（Direct3D 12 / Vulkan / Metal）；不设置则自动判断。
