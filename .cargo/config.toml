@@ -7,3 +7,10 @@
 # dlltool. A short target dir sidesteps it entirely.
 [build]
 target-dir = "./build/dufs-desktop"
+
+[env]
+# The UI tests share process-wide state (the active language), so they only
+# agree when run serially — which is how CI runs them (`--test-threads=1`).
+# Making that the default here keeps a plain `cargo test` from failing on a
+# race the CI never sees.
+RUST_TEST_THREADS = "1"
