@@ -618,6 +618,24 @@ fn settings_about(_app: &mut App, ui: &mut egui::Ui) {
     ui.label(RichText::new(path).small().color(p.text_muted));
 }
 
+/// A dialog's single-line text field, reporting whether Enter was pressed.
+///
+/// The field claims the focus every frame, which is what makes a dialog
+/// usable without clicking into it first. The claim has to happen *after*
+/// `lost_focus()` is read: `request_focus()` takes the focus immediately, so
+/// reading it afterwards always reports "still focused" and Enter would never
+/// submit — which is exactly how renaming silently stopped working.
+fn enter_field(ui: &mut Ui, buf: &mut String, hint: &str) -> bool {
+    let resp = ui.add(
+        TextEdit::singleline(buf)
+            .desired_width(f32::INFINITY)
+            .hint_text(hint),
+    );
+    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    resp.request_focus();
+    enter
+}
+
 /// A modal dialog with one shared look: a title, an optional hint line, the
 /// caller's body, then a right-aligned Cancel / primary button pair. Every
 /// dialog in the app goes through this so padding, type sizes and button
@@ -796,13 +814,7 @@ pub(super) fn dialogs(app: &mut App, ctx: &egui::Context) {
                 secondary: None,
             }
             .show(ctx, |ui| {
-                let resp = ui.add(
-                    TextEdit::singleline(&mut name_buf)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(t.folder_name),
-                );
-                resp.request_focus();
-                enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                enter = enter_field(ui, &mut name_buf, t.folder_name);
             });
             let submit = s1 || enter;
             if submit && !name_buf.trim().is_empty() {
@@ -847,17 +859,15 @@ pub(super) fn dialogs(app: &mut App, ctx: &egui::Context) {
                         .small()
                         .color(theme::palette(ui.ctx()).text_faint),
                 );
-                let resp = ui.add(
-                    TextEdit::singleline(&mut name_buf)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(if single {
-                            t.move_one_placeholder
-                        } else {
-                            t.move_many_placeholder
-                        }),
+                enter = enter_field(
+                    ui,
+                    &mut name_buf,
+                    if single {
+                        t.move_one_placeholder
+                    } else {
+                        t.move_many_placeholder
+                    },
                 );
-                resp.request_focus();
-                enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 crate::theme::icons::checkbox(ui, &mut overwrite_buf, t.overwrite_existing);
             });
             let submit = submit || enter;

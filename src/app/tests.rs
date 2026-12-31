@@ -768,6 +768,58 @@ impl egui::DroppedFile for TestDroppedFile {
         assert!(!submit && !cancel && !secondary);
     }
 
+    /// Enter must submit the move/rename dialog.
+    ///
+    /// The text field asks for focus on every frame, and `request_focus`
+    /// claims that focus immediately. Checking `lost_focus()` *after* the
+    /// request therefore always reads "still focused", so Enter did nothing
+    /// and a rename looked like it had been ignored.
+    #[test]
+    fn enter_submits_the_rename_dialog() {
+        let (mut app, ctx) = test_app(1);
+        app.servers[0].selection = [RemotePath::root().join("f0")].into_iter().collect();
+        app.open_move_dialog();
+        assert!(
+            matches!(app.dialogs, Dialogs::Move { .. }),
+            "the dialog must open"
+        );
+
+        let run = |app: &mut App, events: Vec<egui::Event>| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 700.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| dialogs(app, ui.ctx()),
+            );
+            out.drop_without_applying_deltas();
+        };
+        // First frame: the field takes focus.
+        run(&mut app, Vec::new());
+        // Second frame: type a suffix and press Enter.
+        run(
+            &mut app,
+            vec![
+                egui::Event::Text("-renamed".into()),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            matches!(app.dialogs, Dialogs::None),
+            "Enter must submit the dialog"
+        );
+    }
+
     #[test]
     fn precedence_of_sort_arrows() {
         let mut s = crate::state::Sort::default();
